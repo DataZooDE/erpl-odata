@@ -60,14 +60,22 @@ include_directories(
 )
 
 # Add PostHog telemetry library
-add_subdirectory(posthog-telemetry)
+# Guarded: when several extensions are linked into one binary (erpl-gateway), the first
+# one to add this shared subproject wins; adding it twice would be a CMake error.
+if(NOT TARGET posthog_telemetry)
+    add_subdirectory(posthog-telemetry)
+endif()
 
 # Feedback banner (header-only). Telemetry ON so a printed banner counts as a
 # banner_shown event through the instance configured above.
 set(DATAZOO_BANNER_TELEMETRY ON CACHE BOOL "" FORCE)
 set(DATAZOO_BANNER_TELEMETRY_INCLUDE_DIR
     ${CMAKE_CURRENT_SOURCE_DIR}/posthog-telemetry/include CACHE PATH "" FORCE)
-add_subdirectory(datazoo-banner)
+# Guarded: when several extensions are linked into one binary (erpl-gateway), the first
+# one to add this shared subproject wins; adding it twice would be a CMake error.
+if(NOT TARGET datazoo_banner)
+    add_subdirectory(datazoo-banner)
+endif()
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/datazoo-banner/include)
 
 # Ensure posthog_telemetry has access to OpenSSL headers (required for httplib SSL support)
@@ -92,12 +100,16 @@ target_link_libraries(posthog_telemetry PRIVATE OpenSSL::SSL OpenSSL::Crypto)
 # call sites. Must come before datazoo-oauth2, which takes its include path.
 # Include path only -- DuckDB export()s extension targets, so linking the
 # duckdb_compat target would break CMake's generate step.
-add_subdirectory(duckdb-compat)
+# Guarded: when several extensions are linked into one binary (erpl-gateway), the first
+# one to add this shared subproject wins; adding it twice would be a CMake error.
+if(NOT TARGET duckdb_compat)
+    add_subdirectory(duckdb-compat)
+endif()
 include_directories(duckdb-compat/include)
 
 add_subdirectory(datazoo-oauth2)
 target_compile_definitions(datazoo_oauth2 PUBLIC DATAZOO_OAUTH2_USE_HOST_TRACING)
-target_include_directories(datazoo_oauth2 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/include)
+target_include_directories(datazoo_oauth2 PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/include>)
 
 set(EXTENSION_SOURCES
     src/tracing.cpp
