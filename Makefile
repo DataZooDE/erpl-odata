@@ -79,15 +79,21 @@ LIVE_SQL = scripts/run_live_sql.sh
 #   ERPL_SAP_ODP_DELTA_ENTITY_SET  - e.g. FactsOfZJRODPVSQL
 # An empty variable inherited from the caller's environment must be removed, not just left
 # out of the command line, or require-env still sees it as set.
-ERPL_SAP_ODP_UNSET := $(foreach v,ERPL_SAP_ODP_SERVICE ERPL_SAP_ODP_ENTITY_SET ERPL_SAP_ODP_DELTA_SERVICE ERPL_SAP_ODP_DELTA_ENTITY_SET,$(if $($(v)),,-u $(v)))
+ERPL_SAP_ODP_UNSET := $(foreach v,ERPL_SAP_ODP_SERVICE ERPL_SAP_ODP_ENTITY_SET ERPL_SAP_ODP_DELTA_SERVICE ERPL_SAP_ODP_DELTA_ENTITY_SET ERPL_SAP_EDM_TIME_PATH ERPL_SAP_EDM_TIME_COLUMN,$(if $($(v)),,-u $(v)))
+# Edm.Time (#287): a V2 entity set with an Edm.Time property; a stock system has none, so it is opt-in too.
+#   ERPL_SAP_EDM_TIME_PATH   - e.g. /sap/opu/odata/sap/ZAPI_OUTBOUND_DELIVERY_SRV/A_OutbDeliveryHeader (erpl-sap-demo)
+#   ERPL_SAP_EDM_TIME_COLUMN - e.g. CreationTime
+# ERPL_SAP_PASSWORD from the environment overrides the A4H default (expanded by the shell, so make does not echo it).
+ERPL_SAP_EDM_TIME_ENV := $(if $(ERPL_SAP_EDM_TIME_PATH),ERPL_SAP_EDM_TIME_PATH='$(ERPL_SAP_EDM_TIME_PATH)') \
+                         $(if $(ERPL_SAP_EDM_TIME_COLUMN),ERPL_SAP_EDM_TIME_COLUMN='$(ERPL_SAP_EDM_TIME_COLUMN)')
 ERPL_SAP_ODP_ENV := $(if $(ERPL_SAP_ODP_SERVICE),ERPL_SAP_ODP_SERVICE='$(ERPL_SAP_ODP_SERVICE)') \
                     $(if $(ERPL_SAP_ODP_ENTITY_SET),ERPL_SAP_ODP_ENTITY_SET='$(ERPL_SAP_ODP_ENTITY_SET)') \
                     $(if $(ERPL_SAP_ODP_DELTA_SERVICE),ERPL_SAP_ODP_DELTA_SERVICE='$(ERPL_SAP_ODP_DELTA_SERVICE)') \
                     $(if $(ERPL_SAP_ODP_DELTA_ENTITY_SET),ERPL_SAP_ODP_DELTA_ENTITY_SET='$(ERPL_SAP_ODP_DELTA_ENTITY_SET)')
 
 test_debug_sap: unittest
-	env $(ERPL_SAP_ODP_UNSET) ERPL_SAP_BASE_URL='http://localhost:50000' ERPL_SAP_PASSWORD='ABAPtr2023#00' \
-		$(ERPL_SAP_ODP_ENV) $(LIVE_SQL) test/sql/sap/*.test
+	env $(ERPL_SAP_ODP_UNSET) ERPL_SAP_BASE_URL='http://localhost:50000' ERPL_SAP_PASSWORD="$${ERPL_SAP_PASSWORD:-ABAPtr2023#00}" \
+		$(ERPL_SAP_ODP_ENV) $(ERPL_SAP_EDM_TIME_ENV) $(LIVE_SQL) test/sql/sap/*.test
 
 # Run Microsoft 365 / Graph API integration tests against a real tenant.
 # Requires environment variables sourced from an Azure App Registration with

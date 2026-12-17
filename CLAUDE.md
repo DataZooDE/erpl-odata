@@ -100,6 +100,13 @@ make release    # Full reconfigure + release build
   The **delta** lifecycle is gated separately again, on `ERPL_SAP_ODP_DELTA_SERVICE` /
   `ERPL_SAP_ODP_DELTA_ENTITY_SET`, because being delta-capable is a property of the
   extractor and not of ODP — see the ODP provisioning section below.
+  The **Edm.Time** case (`test/sql/sap/odata_sap_edm_time.test`, #287) needs a V2 entity set
+  with an `Edm.Time` property, which a stock A4H does not have: name it with
+  `ERPL_SAP_EDM_TIME_PATH` / `ERPL_SAP_EDM_TIME_COLUMN` (the erpl-sap-demo mirror:
+  `/sap/opu/odata/sap/ZAPI_OUTBOUND_DELIVERY_SRV/A_OutbDeliveryHeader`, `CreationTime`).
+  `ERPL_SAP_PASSWORD` exported in the environment replaces the A4H default password; the
+  shell expands it, so make never echoes it. Check it first when the sandbox's DEVELOPER
+  password was changed: every live file logs on, and repeated failed logons lock the user.
 - `make test_oauth2` - Build and run **datazoo-oauth2's own Catch2 suite**, which no build of
   this repo used to run. Its cmake target is guarded on the submodule being the *top-level*
   project (`NOT DATAZOO_OAUTH2_HAS_PARENT`), and erpl-odata `add_subdirectory()`s it - so the

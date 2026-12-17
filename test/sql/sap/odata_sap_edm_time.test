@@ -1,0 +1,45 @@
+# name: test/sql/sap/odata_sap_edm_time.test
+# description: SAP OData V2 Edm.Time ("PT16H03M16S") is read as TIME, against a live system (#287)
+# group: [erpl_odata]
+#
+# A stock A4H has no V2 service with an Edm.Time property, so the entity set is named by the
+# caller (opt-in, like the ODP tests): ERPL_SAP_EDM_TIME_PATH is the path of a V2 entity set
+# below ERPL_SAP_BASE_URL, ERPL_SAP_EDM_TIME_COLUMN its Edm.Time property. For example the
+# erpl-sap-demo mirror: /sap/opu/odata/sap/ZAPI_OUTBOUND_DELIVERY_SRV/A_OutbDeliveryHeader and
+# CreationTime. strict_typing=true makes any value that does not convert fail the scan, so a
+# pass means no value was dropped to NULL.
+
+require erpl_odata
+
+require-env ERPL_SAP_BASE_URL
+
+require-env ERPL_SAP_PASSWORD
+
+require-env ERPL_SAP_EDM_TIME_PATH
+
+require-env ERPL_SAP_EDM_TIME_COLUMN
+
+statement ok
+CREATE SECRET (
+	TYPE http_basic,
+	USERNAME 'DEVELOPER',
+	PASSWORD '${ERPL_SAP_PASSWORD}',
+	SCOPE '${ERPL_SAP_BASE_URL}'
+);
+
+statement ok
+CREATE TABLE edm_time AS
+SELECT "${ERPL_SAP_EDM_TIME_COLUMN}" AS t
+  FROM odata_read('${ERPL_SAP_BASE_URL}${ERPL_SAP_EDM_TIME_PATH}?sap-client=001&$top=50', strict_typing=true);
+
+# Every row arrived, every time is set and is a time of day
+query IIII
+SELECT count(*) = 50, count(t) = count(*), min(t) >= TIME '00:00:00', typeof(any_value(t)) FROM edm_time;
+----
+true	true	true	TIME
+
+# Not all midnight: the duration's hours, minutes and seconds were read
+query I
+SELECT count(DISTINCT t) > 1 FROM edm_time;
+----
+true
