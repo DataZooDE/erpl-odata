@@ -879,8 +879,17 @@ duckdb::Value ODataJsonContentMixin::DeserializeJsonTime(yyjson_val* json_value)
     }
     if (yyjson_is_str(json_value)) {
         std::string s = yyjson_get_str(json_value);
-        // OData V2 Edm.Time is xs:time, typically HH:MM(:SS[.fffffff])
-        // Delegate parsing to DuckDB cast from VARCHAR -> TIME
+        // OData V2 JSON writes Edm.Time as an xs:duration since midnight ("PT16H03M16S", SAP);
+        // only a duration within one day is a time of day (#287).
+        if (!s.empty() && (s[0] == 'P' || ((s[0] == '-' || s[0] == '+') && s.size() > 1 && s[1] == 'P'))) {
+            duckdb::interval_t interval {0, 0, 0};
+            if (TryParseIso8601Duration(s, interval) && interval.months == 0 && interval.days == 0 &&
+                interval.micros >= 0 && interval.micros < duckdb::Interval::MICROS_PER_DAY) {
+                return duckdb::Value::TIME(duckdb::dtime_t(interval.micros));
+            }
+            throw duckdb::InvalidInputException("Edm.Time duration \"" + s + "\" is not a time of day (0 <= value < 24h)");
+        }
+        // xs:time / Edm.TimeOfDay "HH:MM(:SS[.fffffff])": DuckDB's VARCHAR -> TIME cast
         return duckdb::Value(s).DefaultCastAs(duckdb::LogicalType(duckdb::LogicalTypeId::TIME));
     }
     if (yyjson_is_int(json_value)) {

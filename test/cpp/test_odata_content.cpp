@@ -2,6 +2,7 @@
 #include "test_helpers.hpp"
 #include "duckdb.hpp"
 #include "odata_content.hpp"
+#include "conversion_failure_log.hpp"
 
 using namespace erpl_web;
 using namespace std;
@@ -559,6 +560,69 @@ TEST_CASE("Test Edm.Duration is decoded into an INTERVAL", "[odata_content]")
     REQUIRE(half_second.micros == 500000LL);
 
     REQUIRE(rows[4][1].IsNull());
+}
+
+TEST_CASE("Test SAP OData V2 Edm.Time durations are decoded into a TIME", "[odata_content]")
+{
+    std::cout << std::endl;
+
+    // SAP serialises a V2 Edm.Time in JSON as an xs:duration ("PT16H03M16S"), not as "16:03:16".
+    // Before the fix DeserializeJsonTime cast the literal VARCHAR -> TIME, so every value read NULL
+    // (issue #287: CreationTime of A_OutbDeliveryHeader on A4H).
+    std::string json_content = R"({"d":{"results":[
+        { "Id": "1", "CreationTime": "PT16H03M16S" },
+        { "Id": "2", "CreationTime": "PT0H00M00S" },
+        { "Id": "3", "CreationTime": "PT23H59M59.1234567S" },
+        { "Id": "4", "CreationTime": "PT9H5M" },
+        { "Id": "5", "CreationTime": "16:03:16" },
+        { "Id": "6", "CreationTime": null }
+    ]}})";
+
+    ODataEntitySetJsonContent content(json_content);
+    auto log = std::make_shared<ConversionFailureLog>();
+    content.SetConversionFailureLog(log);
+
+    std::vector<std::string> names = {"Id", "CreationTime"};
+    std::vector<duckdb::LogicalType> types = {duckdb::LogicalTypeId::VARCHAR, duckdb::LogicalTypeId::TIME};
+    auto rows = content.ToRows(names, types);
+    REQUIRE(rows.size() == 6);
+
+    auto time_of = [](const duckdb::Value &v) { return v.ToString(); };
+    REQUIRE(time_of(rows[0][1]) == "16:03:16");
+    REQUIRE(time_of(rows[1][1]) == "00:00:00");
+    REQUIRE(time_of(rows[2][1]) == "23:59:59.123456"); // 7 fractional digits, truncated to microseconds
+    REQUIRE(time_of(rows[3][1]) == "09:05:00");
+    REQUIRE(time_of(rows[4][1]) == "16:03:16"); // xs:time spelling still works
+    REQUIRE(rows[5][1].IsNull());
+    REQUIRE(log->Drain().empty());
+}
+
+TEST_CASE("Test durations that are no time of day are conversion failures, not wrapped times", "[odata_content]")
+{
+    std::cout << std::endl;
+
+    std::string json_content = R"({"d":{"results":[
+        { "CreationTime": "P1DT2H" },
+        { "CreationTime": "PT24H" },
+        { "CreationTime": "-PT1H" },
+        { "CreationTime": "P1M" }
+    ]}})";
+
+    ODataEntitySetJsonContent content(json_content);
+    auto log = std::make_shared<ConversionFailureLog>();
+    content.SetConversionFailureLog(log);
+
+    std::vector<std::string> names = {"CreationTime"};
+    std::vector<duckdb::LogicalType> types = {duckdb::LogicalTypeId::TIME};
+    auto rows = content.ToRows(names, types);
+    REQUIRE(rows.size() == 4);
+    for (auto &row : rows) {
+        REQUIRE(row[0].IsNull());
+    }
+    auto failures = log->Drain();
+    REQUIRE(failures.size() == 1);
+    REQUIRE(failures[0].column_name == "CreationTime");
+    REQUIRE(failures[0].failure_count == 4);
 }
 
 TEST_CASE("Test unknown enum member does not silently become the first member", "[odata_content]")
