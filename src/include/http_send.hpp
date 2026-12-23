@@ -91,6 +91,7 @@ constexpr auto InQuery = &detail::InQueryCall<std::remove_pointer_t<decltype(FN)
 
 struct HttpParams {
     uint64_t timeout = 30000;  // ms, for connecting and for each wait on the line
+    bool user_timeout = false; // the user has named it: a pause that the site asks for may not take longer either
     uint64_t deadline = 0;     // ms, for the request with everything it takes; 0: none
     bool url_encode = true;    // encode the path and rebuild the query; false: the URL is sent as it is
 };

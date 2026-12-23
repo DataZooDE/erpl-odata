@@ -477,6 +477,17 @@ std::size_t ODataTestServer::RequestCount() const
     return impl->requests.size();
 }
 
+bool ODataTestServer::WaitForRequests(std::size_t count, const std::string &path) const
+{
+    for (int i = 0; i < 4000; i++) {
+        if ((path.empty() ? RequestCount() : RequestsFor(path).size()) >= count) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return false;
+}
+
 void ODataTestServer::ClearRequests()
 {
     std::lock_guard<std::mutex> lock(impl->mutex);

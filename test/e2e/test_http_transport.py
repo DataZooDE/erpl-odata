@@ -29,11 +29,11 @@ class Transport(CliTest):
         self.assertEqual(self.value(post(site.url + "/x")), "201")
         self.assertEqual(len(site.requests), 3)
 
-    def test_408_and_418_are_not_repeated(self):
-        for status in (408, 418):
+    def test_a_read_is_repeated_after_408_but_not_after_418(self):
+        for status, times in ((408, 3), (418, 1)):
             site = self.site(lambda request: answer(status))
             self.error(f"SELECT status FROM http_get('{site.url}/x');")
-            self.assertEqual(len(site.requests), 1)
+            self.assertEqual(len(site.requests), times)
 
     def test_a_502_is_repeated_for_a_read(self):
         site = self.site(lambda request: answer(502 if len(site.requests) < 3 else 200))

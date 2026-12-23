@@ -179,6 +179,19 @@ private:
     std::shared_ptr<TokenSource> tokens;
 };
 
+// What an answer means for a repeat and for the other requests of the login.
+http::Judgement Judge(const http::Attempt &answered)
+{
+    switch (answered.response.status) {
+    case 408:
+        return {http::Verdict::FAILED, false};
+    case 503: // a service that is down says 503 as well: only one that names a time asks everybody to wait
+        return {http::Verdict::FAILED, !answered.response.Header("retry-after").empty()};
+    default:
+        return http::JudgeByStatus(answered);
+    }
+}
+
 int HexDigit(char c)
 {
     return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
@@ -446,6 +459,11 @@ Way OpenWay(const http::Origin &origin, const std::string &login, const HttpPara
     way.governor = &Wire::Get().governors.Of(origin, login);
     way.policy.max_retries = 2;
     way.policy.first_delay = std::chrono::milliseconds(100);
+    way.policy.judge = Judge;
+    way.policy.at_once = cleaning_up;
+    if (params.user_timeout) {
+        way.policy.longest_wait = config.read_timeout;
+    }
     way.canceller = QueryStops();
     if (current_query) {
         auto &context = *current_query;

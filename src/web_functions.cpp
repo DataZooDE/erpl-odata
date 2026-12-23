@@ -292,6 +292,7 @@ static unique_ptr<FunctionData> HttpGetBind(ClientContext &context,
     HttpParams http_params;
     if (HasParam(input.named_parameters, "timeout")) {
         http_params.timeout = (*duckdb_compat::FindNamedParameter(input.named_parameters, "timeout")).GetValue<int64_t>();
+        http_params.user_timeout = true;
     }
     if (HasParam(input.named_parameters, "url_encode")) {
         http_params.url_encode = (*duckdb_compat::FindNamedParameter(input.named_parameters, "url_encode")).GetValue<bool>();
@@ -314,6 +315,7 @@ static unique_ptr<FunctionData> HttpHeadBind(ClientContext &context,
     HttpParams http_params;
     if (HasParam(input.named_parameters, "timeout")) {
         http_params.timeout = (*duckdb_compat::FindNamedParameter(input.named_parameters, "timeout")).GetValue<int64_t>();
+        http_params.user_timeout = true;
     }
     if (HasParam(input.named_parameters, "url_encode")) {
         http_params.url_encode = (*duckdb_compat::FindNamedParameter(input.named_parameters, "url_encode")).GetValue<bool>();
@@ -336,6 +338,7 @@ static unique_ptr<FunctionData> HttpMutatingBind(ClientContext &context,
     HttpParams http_params;
     if (HasParam(input.named_parameters, "timeout")) {
         http_params.timeout = (*duckdb_compat::FindNamedParameter(input.named_parameters, "timeout")).GetValue<int64_t>();
+        http_params.user_timeout = true;
     }
     if (HasParam(input.named_parameters, "url_encode")) {
         http_params.url_encode = (*duckdb_compat::FindNamedParameter(input.named_parameters, "url_encode")).GetValue<bool>();
