@@ -32,9 +32,11 @@ constexpr int MAX_REDIRECTS = 10;
 constexpr std::chrono::minutes TRANSPORT_AGE {5}; // a changed system trust store is noticed then
 constexpr size_t MAX_TRANSPORTS = 16;
 constexpr size_t MAX_ANSWER_BYTES = size_t(4) << 30; // the longest string of DuckDB
+constexpr std::chrono::seconds CLEAN_UP_TIME {10};
 constexpr uint32_t REQUESTS_AT_A_TIME = 1000;        // to one site: no limit until it throttles
 
 thread_local duckdb::ClientContext *current_query = nullptr;
+thread_local bool cleaning_up = false;
 std::atomic<bool> without_query {false}; // tests only
 
 std::chrono::milliseconds Milliseconds(uint64_t value)
@@ -333,6 +335,16 @@ QueryScope::~QueryScope()
     current_query = outer;
 }
 
+CleanUpScope::CleanUpScope() : outer(cleaning_up)
+{
+    cleaning_up = true;
+}
+
+CleanUpScope::~CleanUpScope()
+{
+    cleaning_up = outer;
+}
+
 duckdb::ClientContext *QueryScope::Current()
 {
     return current_query;
@@ -473,6 +485,11 @@ std::string TransportReason(const http::Attempt &a)
 
 http::Canceller QueryStops()
 {
+    if (cleaning_up) {
+        http::Canceller only_time;
+        only_time.deadline = std::chrono::steady_clock::now() + CLEAN_UP_TIME;
+        return only_time;
+    }
     return current_query ? http::QueryCanceller(*current_query).Get() : http::Canceller();
 }
 

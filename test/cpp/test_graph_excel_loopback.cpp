@@ -6,6 +6,9 @@
 #include "test_extension_load_sql.hpp"
 #include "yyjson.hpp"
 
+#include <chrono>
+#include <thread>
+
 using namespace erpl_web;
 using namespace erpl_web::test_support;
 
@@ -90,4 +93,32 @@ TEST_CASE("Excel COPY sends every row from multiple chunks", "[graph][loopback]"
     }
     REQUIRE(posted == 1);
     REQUIRE(rows == 2300);
+}
+
+TEST_CASE("Ctrl-C during an Excel write still closes the workbook session", "[graph][loopback][cancel]") {
+    ODataTestServer server;
+    ScopedGraphLoopback base(server);
+    server.OnPath(workbook_path + "/createSession", CannedResponse::Json(R"({"id":"session-1"})"));
+    server.OnPath(workbook_path + "/tables/SalesTable/rows/add", CannedResponse::Json(R"({"value":[]})").DelayedBy(600));
+    server.OnPath(workbook_path + "/closeSession", CannedResponse::Json(R"({})"));
+    TestDatabase db;
+    auto &con = db.Con();
+    REQUIRE_FALSE(con.Query(ErplOdataLoadSql())->HasError());
+    InstallTestSecret(con);
+    std::string error;
+    std::thread query([&] {
+        auto result = con.Query("COPY (SELECT 'x' AS Name) TO 'round5-test.xlsx' (FORMAT graph_excel_table, "
+                                "table 'SalesTable', secret 'graph_loopback')");
+        error = result->HasError() ? result->GetError() : "no error";
+    });
+    while (server.RequestsFor(workbook_path + "/tables/SalesTable/rows/add").empty()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    con.Interrupt();
+    query.join();
+    INFO(error);
+    CHECK(server.RequestsFor(workbook_path + "/tables/SalesTable/rows/add").size() == 1);
+    const auto closed = server.RequestsFor(workbook_path + "/closeSession");
+    REQUIRE(closed.size() == 1);
+    CHECK(closed[0].Header("workbook-session-id") == "session-1");
 }

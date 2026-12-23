@@ -37,6 +37,20 @@ private:
     duckdb::ClientContext *outer;
 };
 
+// While it lives, this thread's requests put back what the query has changed at a service. They are sent even if the query was
+// cancelled, but each only for ten seconds.
+class CleanUpScope
+{
+public:
+    CleanUpScope();
+    ~CleanUpScope();
+    CleanUpScope(const CleanUpScope &) = delete;
+    CleanUpScope &operator=(const CleanUpScope &) = delete;
+
+private:
+    const bool outer;
+};
+
 namespace detail
 {
 template <class T>
@@ -120,6 +134,7 @@ struct TlsSettings {
 
 namespace erpl_web
 {
+using erpl_odata::CleanUpScope;
 using erpl_odata::HttpParams;
 using erpl_odata::HttpSender;
 using erpl_odata::InQuery;

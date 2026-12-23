@@ -637,6 +637,7 @@ idx_t GraphExcelClient::AddTableRows(const std::string &file_path, const std::st
         const std::string &close_url;
         const std::map<std::string, std::string> &headers;
         ~SessionGuard() noexcept {
+            CleanUpScope clean_up;
             try {
                 client.PostWithHeaders(close_url, "{}", headers);
             } catch (...) {
@@ -687,6 +688,7 @@ idx_t GraphExcelClient::DeleteTableRowsMatchingColumn(const std::string &file_pa
         const std::string &close_url;
         const std::map<std::string, std::string> &headers;
         ~SessionGuard() noexcept {
+            CleanUpScope clean_up;
             try { client.PostWithHeaders(close_url, "{}", headers); } catch (...) {}
         }
     } guard{graph_client, close_session_url, session_headers};

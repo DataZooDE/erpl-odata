@@ -129,7 +129,7 @@ are read by DuckDB, not by this client.
 | `Retry-After` | ignored: 3 tries within 0.1 s [M] | waited for, up to 60 s each time. A 429 or 503 also pauses other requests to the same site |
 | Pauses between tries | 0, then 100 ms [M] | 100 ms, then 200 ms |
 | Connections | a new one for each request and redirect [M] | reused for reads |
-| Ctrl-C | waits for the request | ends a read at once; a write that has left is waited for |
+| Ctrl-C | waits for the request | ends a read at once; a write that has left is waited for. An Excel workbook session is still closed, for up to 10 s |
 | Delta Sharing time-out (30 s) | reported only after the request has ended by itself | reported after 30 s |
 | `User-Agent` | `cpp-httplib/0.53.1` [M] | `erpl-odata/<version>`, unless given in `headers` |
 | `Accept-Encoding` | sent empty [M] | `gzip`, unless given in `headers`. A decoded answer shows no `Content-Encoding` and `Content-Length` in `headers` |
@@ -143,6 +143,7 @@ are read by DuckDB, not by this client.
 | `$metadata` answered with 5xx other than 502, 503, 504 | 3 tries | 3 tries; 502, 503 and 504 are no longer multiplied by the tries of the client |
 | Login page and printed instructions | with emojis, on stdout | same steps, library page, no emojis, on stderr. Listens on `127.0.0.1` and `[::1]` |
 | DuckDB's HTTP log | empty | one entry per try, without query values and headers |
+| `ALTER TABLE ... ADD PRIMARY KEY` or `UNIQUE` on an attached table | `BindAlterAddIndex not supported by this catalog` | the message names the statement and the catalog |
 | Trace | also TLS details and hex dumps (`HTTP_TLS`, `HTTP_WIRE`) | these two components end; `HTTP_REQUEST`, `HTTP_RESPONSE`, `HTTP_REQUEST_REPRO` stay |
 
 **Stays, and is pinned by tests before anything moves**
