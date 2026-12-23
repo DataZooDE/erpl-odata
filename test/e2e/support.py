@@ -165,7 +165,9 @@ class CliTest(unittest.TestCase):
         process = subprocess.Popen(
             [DUCKDB, "-unsigned", "-no-init", "-list", "-noheader"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, cwd=self.directory.name,
-            env=dict(os.environ, HOME=self.directory.name, DATAZOO_DISABLE_TELEMETRY="1", **(environment or {})))
+            env=dict(os.environ, HOME=self.directory.name, DATAZOO_DISABLE_TELEMETRY="1",
+                     DUCKDB_AGENT_MODE="0",  # the CLI words errors differently for an AI agent, and CI has none
+                     **(environment or {})))
         process.stdin.write(f"LOAD '{EXTENSION}';\n{sql}\n")
         process.stdin.flush()
         return process
