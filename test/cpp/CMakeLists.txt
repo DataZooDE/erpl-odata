@@ -30,9 +30,10 @@ file(GLOB ERPL_ODATA_TEST_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/t
 
 # The harness support file is not a test_*.cpp, so it is named explicitly.
 list(APPEND TEST_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/odata_test_server.cpp)
-# The test executable supplies a test-only GraphClient object; the shipped static
-# and loadable extension targets compile graph_client.cpp without this define.
-list(APPEND TEST_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/../../src/graph_client.cpp)
+# The test executable supplies test-only objects of the files with a test seam; the shipped
+# static and loadable extension targets compile them without this define.
+list(APPEND TEST_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/../../src/graph_client.cpp
+                         ${CMAKE_CURRENT_SOURCE_DIR}/../../src/microsoft_entra_secret.cpp)
 
 if(NOT ERPL_ODATA_TEST_FILES)
     message(FATAL_ERROR "No test_*.cpp files found in ${CMAKE_CURRENT_SOURCE_DIR} - the test glob is broken")

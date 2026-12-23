@@ -65,6 +65,11 @@ public:
     // Get authorization URL for a tenant
     static std::string GetAuthorizationUrl(const std::string &tenant_id);
 
+#ifdef ERPL_ODATA_TEST_SEAMS
+    // C++ loopback tests only: stands for https://login.microsoftonline.com; empty restores it.
+    static void SetLoopbackLoginUrlForTest(const std::string &url);
+#endif
+
 private:
     // Token acquisition methods
     static std::string AcquireTokenWithClientCredentials(

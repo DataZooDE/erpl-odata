@@ -370,12 +370,35 @@ bool MicrosoftEntraTokenManager::IsTokenValid(const duckdb::KeyValueSecret *kv_s
     return HasValidCachedToken(kv_secret);
 }
 
+#ifdef ERPL_ODATA_TEST_SEAMS
+static std::string &LoopbackLoginUrl() {
+    static std::string url;
+    return url;
+}
+
+void MicrosoftEntraTokenManager::SetLoopbackLoginUrlForTest(const std::string &url) {
+    if (!url.empty() && url.compare(0, 17, "http://127.0.0.1:") != 0) {
+        throw std::invalid_argument("the login URL of a test must be on 127.0.0.1");
+    }
+    LoopbackLoginUrl() = url;
+}
+#endif
+
+static std::string LoginBaseUrl() {
+#ifdef ERPL_ODATA_TEST_SEAMS
+    if (!LoopbackLoginUrl().empty()) {
+        return LoopbackLoginUrl();
+    }
+#endif
+    return "https://login.microsoftonline.com";
+}
+
 std::string MicrosoftEntraTokenManager::GetTokenUrl(const std::string &tenant_id) {
-    return "https://login.microsoftonline.com/" + tenant_id + "/oauth2/v2.0/token";
+    return LoginBaseUrl() + "/" + tenant_id + "/oauth2/v2.0/token";
 }
 
 std::string MicrosoftEntraTokenManager::GetAuthorizationUrl(const std::string &tenant_id) {
-    return "https://login.microsoftonline.com/" + tenant_id + "/oauth2/v2.0/authorize";
+    return LoginBaseUrl() + "/" + tenant_id + "/oauth2/v2.0/authorize";
 }
 
 std::string MicrosoftEntraTokenManager::AcquireTokenWithClientCredentials(

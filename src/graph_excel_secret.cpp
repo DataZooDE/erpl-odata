@@ -183,8 +183,8 @@ duckdb::unique_ptr<duckdb::BaseSecret> CreateGraphSecretFunctions::CreateFromAut
         : "http://localhost:8080/callback";
 
     // Build Microsoft Entra ID OAuth2 URLs
-    std::string auth_url = "https://login.microsoftonline.com/" + tenant_id + "/oauth2/v2.0/authorize";
-    std::string token_url = "https://login.microsoftonline.com/" + tenant_id + "/oauth2/v2.0/token";
+    std::string auth_url = MicrosoftEntraTokenManager::GetAuthorizationUrl(tenant_id);
+    std::string token_url = MicrosoftEntraTokenManager::GetTokenUrl(tenant_id);
 
     ERPL_TRACE_INFO("GRAPH_SECRET", "Starting interactive OAuth2 login for Microsoft Graph");
     ERPL_TRACE_DEBUG("GRAPH_SECRET", "Authorization URL: " + auth_url);
