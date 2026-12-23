@@ -33,6 +33,8 @@ std::string CredentialsIdentity(const TokenSite &site);
 
 enum class Refreshed { YES, NEEDS_LOGIN };
 // NEEDS_LOGIN, with the reason in `why`: the endpoint does not take the refresh token. No answer at all is an error.
+// If the answer is lost, the refresh token is sent once more, and by the next statement again, also where it works once: what
+// would replace it was in that answer. If the endpoint has used it up, it says so, and then a login is needed.
 // Where a refresh token works once, an old one stands for its newest successor in this process.
 Refreshed RefreshTokens(const TokenSite &site, std::string refresh_token, oauth2::TokenAnswer &tokens, std::string &why);
 

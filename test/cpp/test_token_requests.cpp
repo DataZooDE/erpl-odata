@@ -596,3 +596,24 @@ TEST_CASE("two Datasphere logins do not wait for each other", "[tokens][datasphe
     CHECK(slow == "at-slow");
 }
 
+TEST_CASE("a refresh whose answer is lost is tried again before a new login", "[tokens][datasphere]") {
+    ODataTestServer server;
+    const auto lost = CannedResponse::Json(R"({"access_token":"at-1","refresh_token":"rt-2","expires_in":3600})").TruncatedAfter(5);
+    const auto good = CannedResponse::Json(R"({"access_token":"at-2","refresh_token":"rt-3","expires_in":3600})");
+    Database db;
+    db.DatasphereSecret("d", server.Url("/token"), "grant_type=authorization_code\nrefresh_token=rt-1\n");
+    SECTION("in the same statement") {
+        server.OnPathSequence("/token", {lost, good});
+        CHECK(db.Datasphere("d") == "at-2");
+        const auto sent = server.RequestsFor("/token");
+        REQUIRE(sent.size() == 2);
+        CHECK(sent[0].body == sent[1].body);
+    }
+    SECTION("and in the next one") {
+        server.OnPathSequence("/token", {lost, lost, good});
+        CHECK(Contains(Failure([&] { db.Datasphere("d"); }), "Failed to read connection error"));
+        CHECK(server.RequestCount() == 2);
+        CHECK(db.Datasphere("d") == "at-2");
+    }
+}
+

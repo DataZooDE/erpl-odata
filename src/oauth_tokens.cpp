@@ -117,6 +117,10 @@ public:
 
     const http::Canceller &Canceller() const { return way.canceller; }
 
+    // The endpoint may have done what it was asked for, and its answer did not arrive.
+    bool LostAnswer() const { return !last.Answered() && last.sent != http::Sent::NO; }
+    bool Cancelled() const { return last.failure == http::Failure::CANCELLED; }
+
     // What a user reads.
     std::string Explain(const oauth2::LoginError &e, const std::vector<std::string> &secrets) const
     {
@@ -280,24 +284,36 @@ Refreshed RefreshTokens(const TokenSite &site, std::string refresh_token, oauth2
     if (works_once && FindSuccessor(site, refresh_token, tokens)) {
         return Refreshed::YES;
     }
+    const auto login = CredentialsIdentity(site);
     return Checked([&] {
-        TokenRequest request(site);
-        try {
-            // The store only remembers which refresh tokens are used up. The secret keeps the login.
-            tokens = oauth2::RefreshGrant(request.Access(), site.provider, site.client, Tokens(), CredentialsIdentity(site), nullptr, nullptr)
-                         .Fetch(refresh_token, request.Canceller())
-                         .tokens;
-            if (works_once) {
-                std::lock_guard<std::mutex> guard(successors_lock);
-                Successors()[LoginOf(site, refresh_token)] = {tokens, std::chrono::steady_clock::now() + std::chrono::seconds(tokens.expires_in)};
+        for (bool again = true;; again = false) {
+            TokenRequest request(site);
+            try {
+                // The store only remembers which refresh tokens are used up. The secret keeps the login.
+                tokens = oauth2::RefreshGrant(request.Access(), site.provider, site.client, Tokens(), login, nullptr, nullptr)
+                             .Fetch(refresh_token, request.Canceller())
+                             .tokens;
+                if (works_once) {
+                    std::lock_guard<std::mutex> guard(successors_lock);
+                    Successors()[LoginOf(site, refresh_token)] = {tokens, std::chrono::steady_clock::now() + std::chrono::seconds(tokens.expires_in)};
+                }
+                return Refreshed::YES;
+            } catch (const oauth2::LoginError &e) {
+                if (request.LostAnswer()) {
+                    Tokens().Unspend(login, refresh_token);
+                    if (request.Cancelled()) {
+                        ThrowCancelled();
+                    }
+                    if (works_once && again) {
+                        ERPL_TRACE_INFO("OAUTH2", "The answer to a refresh was lost, it is sent once more");
+                        continue; // the others are repeated by the library
+                    }
+                } else if (e.NeedsLogin() || e.problem == oauth2::LoginProblem::REFUSED) {
+                    why = request.Explain(e, {site.client.secret, refresh_token});
+                    return Refreshed::NEEDS_LOGIN;
+                }
+                request.Throw(e, {refresh_token});
             }
-            return Refreshed::YES;
-        } catch (const oauth2::LoginError &e) {
-            if (e.NeedsLogin() || e.problem == oauth2::LoginProblem::REFUSED) {
-                why = request.Explain(e, {site.client.secret, refresh_token});
-                return Refreshed::NEEDS_LOGIN;
-            }
-            request.Throw(e, {refresh_token});
         }
     });
 }
