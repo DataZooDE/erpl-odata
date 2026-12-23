@@ -127,6 +127,7 @@ are read by DuckDB, not by this client.
 | Parameters of a Datasphere view with a space, `&`, `/`, `?`, `#` or `%` | a broken or another address | encoded. Who encoded them by hand must write them plainly now |
 | `$filter` or `$expand` with a filter in the address of `odata_read` | encoded twice as soon as columns were left out: HTTP 400 [M] | encoded once |
 | Such a `$filter` and a `WHERE` | (the same error; the `WHERE` would have been lost) | both hold |
+| `WHERE c > 5 ORDER BY c LIMIT 2` on DuckDB 2.0 | "Unsupported filter type" [M] | the condition goes to the service, DuckDB does the rest |
 | New refresh token without `expires_in` (Entra) | lost | stored |
 | Prepared `http_get` that was redirected | the next execution asks the redirect's target directly [M] | starts at the given URL each time |
 
@@ -249,7 +250,8 @@ The same scan varies by up to 100 MB from run to run, with the old client too, s
    token once. If the answer is lost, it held the only successor, so sending the old one again cannot lose anything more: it works if
    the server had not got that far, and otherwise the server says so. It is sent twice in one statement, then the statement fails, and
    the next one tries again.
-7. **Tests that use public servers:** transport tests use the local server. The others stay, and were not run for this move.
+7. **Tests that use public servers:** transport tests use the local server. The others stay, and pass on both DuckDB lines. They
+   showed the filter that was encoded twice.
 8. **What makes a whole site pause:** 429, and 503 with `Retry-After`. A 503 alone also comes from one broken page or a service that is
    down, and then a pause would only hold up what works.
 9. **A refused token** (401, 403) is dropped at once. After a 401 the request goes on with a new one. After a 403 it does not, as a new
