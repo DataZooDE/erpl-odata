@@ -76,6 +76,37 @@ private:
 
 } // namespace
 
+TEST_CASE("UPDATE changes the fields of a SharePoint list", "[graph][writes]") {
+    Office office;
+    ServeList(office);
+    ServeItems(office);
+    office.server.OnMatch([](const RecordedRequest &r) { return r.method == "PATCH"; }, CannedResponse::Json("{}"));
+    REQUIRE(office.Run(kAttachList) == "ok");
+    SECTION("one row") {
+        CHECK(office.Run("UPDATE sp.Orders SET Amount = Amount + 40, \"Title\" = 'new' WHERE \"Title\" = 'two'") == "ok");
+        const auto sent = Sent(office, "PATCH");
+        REQUIRE(sent.size() == 1);
+        CHECK(Contains(sent[0].path, "/items/8"));
+        CHECK(Contains(sent[0].body, R"("Title":"new")"));
+        CHECK(Contains(sent[0].body, R"("Amount":42)"));
+    }
+    SECTION("every row, a field emptied") {
+        auto result = office.Con().Query("UPDATE sp.Orders SET \"Title\" = NULL, Amount = DEFAULT");
+        INFO((result->HasError() ? result->GetError() : std::string()));
+        REQUIRE_FALSE(result->HasError());
+        CHECK(result->Fetch()->GetValue(0, 0).ToString() == "2");
+        const auto sent = Sent(office, "PATCH");
+        REQUIRE(sent.size() == 2);
+        CHECK(Contains(sent[0].path, "/items/7"));
+        CHECK(sent[1].body == R"({"Title":null,"Amount":null})");
+    }
+    SECTION("but not the id, which belongs to SharePoint") {
+        CHECK(Contains(office.Run("UPDATE sp.Orders SET id = '9'"), "The id of an item in a SharePoint list cannot be changed"));
+        CHECK(Sent(office, "PATCH").empty());
+    }
+    CHECK(office.Run("SELECT 42") == "ok"); // the database still works
+}
+
 TEST_CASE("a write that fails says how many rows it has written", "[graph][writes]") {
     Office office;
     ServeList(office);

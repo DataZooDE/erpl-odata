@@ -293,21 +293,19 @@ private:
 
 class PhysicalSharePointUpdate : public PhysicalOperator {
 public:
-	// num_table_cols: columns from the original scan (id at index 0)
-	// column_names: all table column names in physical order
-	// update_col_physical_indices: physical indices of the updated columns (from op.columns)
+	// column_names: of the columns that get a new value
+	// value_columns: where that is in a chunk; invalid: the default, which SharePoint's columns do not have here, so NULL
+	// The last column of a chunk is the row id.
 	PhysicalSharePointUpdate(PhysicalPlan &physical_plan, vector<LogicalType> types,
 	                          std::shared_ptr<HttpAuthParams> auth_params,
 	                          std::string site_id, std::string list_id,
-	                          idx_t num_table_cols,
 	                          std::vector<std::string> column_names,
-	                          std::vector<idx_t> update_col_physical_indices,
+	                          std::vector<optional_idx> value_columns,
 	                          idx_t estimated_cardinality)
 	    : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, std::move(types), estimated_cardinality),
 	      auth_params_(std::move(auth_params)), site_id_(std::move(site_id)),
-	      list_id_(std::move(list_id)), num_table_cols_(num_table_cols),
-	      column_names_(std::move(column_names)),
-	      update_col_physical_indices_(std::move(update_col_physical_indices)) {}
+	      list_id_(std::move(list_id)), column_names_(std::move(column_names)),
+	      value_columns_(std::move(value_columns)) {}
 
 	// Sink interface
 	unique_ptr<GlobalSinkState> GetGlobalSinkState(ClientContext &context) const override {
@@ -321,27 +319,18 @@ public:
 		auto &g = input.global_state.Cast<SharePointWriteGlobalState>();
 		GraphSharePointClient client(g.auth_params);
 
-		const idx_t m = update_col_physical_indices_.size();
 		for (idx_t row = 0; row < chunk.size(); row++) {
-			// Column 0 is always "id"
-			const Value id_val = chunk.GetValue(0, row);
+			const Value id_val = chunk.GetValue(chunk.ColumnCount() - 1, row);
 			if (id_val.IsNull()) {
 				continue;
 			}
 			const std::string item_id = id_val.ToString();
 
-			// Build fields JSON from the new values (columns after the original table columns)
 			std::string fields_json = "{";
-			bool first = true;
-			for (idx_t i = 0; i < m; i++) {
-				const idx_t phys_idx = update_col_physical_indices_[i];
-				if (phys_idx >= column_names_.size()) { continue; }
-				const std::string &col_name = column_names_[phys_idx];
-				if (col_name == "id") { continue; }
-
-				const Value new_val = chunk.GetValue(num_table_cols_ + i, row);
-				if (!first) { fields_json += ','; }
-				first = false;
+			for (idx_t i = 0; i < column_names_.size(); i++) {
+				const std::string &col_name = column_names_[i];
+				const Value new_val = value_columns_[i].IsValid() ? chunk.GetValue(value_columns_[i].GetIndex(), row) : Value();
+				if (i > 0) { fields_json += ','; }
 				fields_json += '"';
 				for (char c : col_name) {
 					if (c == '"') { fields_json += "\\\""; }
@@ -382,9 +371,8 @@ private:
 	std::shared_ptr<HttpAuthParams> auth_params_;
 	std::string site_id_;
 	std::string list_id_;
-	idx_t num_table_cols_;
 	std::vector<std::string> column_names_;
-	std::vector<idx_t> update_col_physical_indices_;
+	std::vector<optional_idx> value_columns_;
 };
 
 // -------------------------------------------------------------------------------------------------
@@ -844,24 +832,28 @@ duckdb::PhysicalOperator &SharePointCatalog::PlanUpdate(duckdb::ClientContext &c
                                                          duckdb::PhysicalOperator &plan) {
 	auto &sp_table = op.table.Cast<SharePointTableEntry>();
 
-	// Collect column names in physical order
-	const idx_t num_table_cols = op.table.GetColumns().PhysicalColumnCount();
-	std::vector<std::string> col_names;
-	col_names.reserve(num_table_cols);
-	for (const auto &col : op.table.GetColumns().Physical()) {
-		col_names.push_back(duckdb_compat::Str(col.Name()));
-	}
 
-	// Collect physical indices of updated columns (op.columns is a vector<PhysicalIndex>)
-	std::vector<idx_t> update_col_indices;
-	update_col_indices.reserve(op.columns.size());
-	for (const auto &phys_idx : op.columns) {
-		update_col_indices.push_back(phys_idx.index);
+	std::vector<std::string> all_names;
+	for (const auto &col : op.table.GetColumns().Physical()) {
+		all_names.push_back(duckdb_compat::Str(col.Name()));
+	}
+	std::vector<std::string> col_names;
+	std::vector<duckdb::optional_idx> value_columns;
+	for (idx_t i = 0; i < op.columns.size(); i++) {
+		const auto &col_name = all_names[op.columns[i].index];
+		if (col_name == "id") {
+			throw duckdb::BinderException("The id of an item in a SharePoint list cannot be changed");
+		}
+		col_names.push_back(col_name);
+		auto &value = *op.expressions[i];
+		value_columns.push_back(value.GetExpressionType() == duckdb::ExpressionType::VALUE_DEFAULT
+		                            ? duckdb::optional_idx()
+		                            : duckdb::optional_idx(duckdb_compat::ReferenceIndex(value.Cast<duckdb::BoundReferenceExpression>())));
 	}
 
 	auto &upd_op = planner.Make<PhysicalSharePointUpdate>(
 	    op.types, sp_table.GetAuthParams(), site_id_, sp_table.GetListId(),
-	    num_table_cols, std::move(col_names), std::move(update_col_indices), op.estimated_cardinality);
+	    std::move(col_names), std::move(value_columns), op.estimated_cardinality);
 	upd_op.children.push_back(plan);
 	return upd_op;
 }

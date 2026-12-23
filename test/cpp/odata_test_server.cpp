@@ -366,18 +366,19 @@ ODataTestServer::ODataTestServer() : impl(std::make_unique<Impl>())
             }
         };
 
-    // httplib calls pre-routing handlers before it reads a POST body. Route POSTs
-    // through a normal handler so recorded request bodies include COPY payloads.
+    // httplib calls pre-routing handlers before it reads a body. Requests with one go
+    // through a normal handler, so what is recorded includes it.
     state->server.set_pre_routing_handler(
         [respond](const duckdb_httplib_openssl::Request &request,
                   duckdb_httplib_openssl::Response &response) {
-            if (request.method == "POST") {
+            if (request.method == "POST" || request.method == "PATCH") {
                 return duckdb_httplib_openssl::Server::HandlerResponse::Unhandled;
             }
             respond(request, response);
             return duckdb_httplib_openssl::Server::HandlerResponse::Handled;
         });
     state->server.Post(R"(.*)", respond);
+    state->server.Patch(R"(.*)", respond);
 
     state->port = state->server.bind_to_any_port(LOOPBACK_HOST);
     if (state->port <= 0) {
