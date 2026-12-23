@@ -5,6 +5,7 @@
 #include "http_send.hpp"
 #include "tracing.hpp"
 #include "oauth_tokens.hpp"
+#include "datazoo/http_duckdb/query.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/common/exception.hpp"
@@ -143,6 +144,7 @@ duckdb::unique_ptr<duckdb::BaseSecret> CreateDatasphereSecretFunctions::CreateDa
     }
     
     std::string config_file = config_file_val->second.ToString();
+    datazoo::http::RequireFileAccess(context, config_file);
     
     // Read and parse config file
     std::ifstream ifs(config_file);

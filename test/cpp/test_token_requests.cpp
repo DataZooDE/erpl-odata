@@ -90,6 +90,8 @@ public:
         Run("CREATE OR REPLACE SECRET " + name + " (TYPE datasphere, PROVIDER config, config_file '" + path + "')");
     }
 
+    std::string Directory() const { return directory.generic_string(); }
+
 private:
     std::filesystem::path directory;
 };
@@ -617,3 +619,15 @@ TEST_CASE("a refresh whose answer is lost is tried again before a new login", "[
     }
 }
 
+TEST_CASE("the file of a Datasphere secret obeys DuckDB's rule for files", "[tokens][datasphere][external_access]") {
+    Database db;
+    db.DatasphereSecret("d", "http://127.0.0.1:1/token");
+    const auto create = [&](const std::string &file) {
+        return Failure([&] { db.Run("CREATE OR REPLACE SECRET d (TYPE datasphere, PROVIDER config, config_file '" + file + "')"); });
+    };
+    db.Run("SET allowed_directories = ['" + db.Directory() + "']");
+    db.Run("SET enable_external_access = false");
+    CHECK(create(db.Directory() + "/d.conf") == "no error");
+    const auto text = create("/etc/hostname");
+    CHECK(Contains(text, "Cannot access file \"/etc/hostname\""));
+}
