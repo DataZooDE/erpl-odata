@@ -132,7 +132,7 @@ static void GraphCheckResponse(const std::unique_ptr<HttpResponse> &response,
             error_msg += ": " + response->Content().substr(0, 500);
         }
         ERPL_TRACE_ERROR(trace_component, error_msg);
-        throw duckdb::IOException(error_msg);
+        throw duckdb::IOException({{"status_code", std::to_string(code)}}, error_msg);
     }
 }
 

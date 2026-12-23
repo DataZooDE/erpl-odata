@@ -130,6 +130,8 @@ std::string DecodeQueryPart(const std::string &text, bool plus_as_space);
 void SleepInQuery(std::chrono::milliseconds time);
 // The message of `e`; what() of an exception of DuckDB is JSON.
 std::string ReasonOf(const std::exception &e);
+// `e` ended a write request: may it have had an effect all the same? No if it was not sent, or was refused.
+bool MayHaveWritten(const std::exception &e);
 
 // Process-wide, like DuckDB's settings behind them. Read for every request, so a catalog that is already attached sees a change.
 struct TlsSettings {
@@ -150,6 +152,7 @@ using erpl_odata::CleanUpScope;
 using erpl_odata::HttpParams;
 using erpl_odata::HttpSender;
 using erpl_odata::InQuery;
+using erpl_odata::MayHaveWritten;
 using erpl_odata::QueryScope;
 using erpl_odata::ReasonOf;
 using erpl_odata::SleepInQuery;

@@ -159,8 +159,7 @@ struct ExcelWriteGlobalState : public duckdb::GlobalSinkState {
 	std::string file_path;
 	std::string table_name;
 	std::string drive_id;
-	idx_t affected_count = 0;
-	std::mutex lock;
+	RowsWritten rows;
 
 	ExcelWriteGlobalState(std::shared_ptr<HttpAuthParams> ap,
 	                      std::string fp, std::string tn, std::string di)
@@ -201,15 +200,14 @@ public:
 		// Build 2-D array JSON for this chunk and POST to the add rows endpoint
 		const std::string rows_json = DataChunkToExcelAddRowsBody(chunk, column_names_);
 		GraphExcelClient client(g.auth_params);
-		const idx_t added = client.AddTableRows(g.file_path, g.table_name, rows_json, g.drive_id);
-		std::lock_guard<std::mutex> lk(g.lock);
-		g.affected_count += added;
+		g.rows.Many([&] { return client.AddTableRows(g.file_path, g.table_name, rows_json, g.drive_id, g.rows.Count()); });
 		return duckdb::SinkResultType::NEED_MORE_INPUT;
 	}
 
 	duckdb::SinkFinalizeType Finalize(duckdb::Pipeline &pipeline, duckdb::Event &event,
 	                                  duckdb::ClientContext &context,
 	                                  duckdb::OperatorSinkFinalizeInput &input) const override {
+		input.global_state.Cast<ExcelWriteGlobalState>().rows.Finish();
 		return duckdb::SinkFinalizeType::READY;
 	}
 
@@ -224,7 +222,7 @@ public:
 	                                         duckdb::OperatorSourceInput &input) const override {
 		auto &g = sink_state->Cast<ExcelWriteGlobalState>();
 		duckdb_compat::SetChildCardinality(chunk, 1);
-		chunk.SetValue(0, 0, duckdb::Value::BIGINT(static_cast<int64_t>(g.affected_count)));
+		chunk.SetValue(0, 0, duckdb::Value::BIGINT(static_cast<int64_t>(g.rows.Count())));
 		return duckdb::SourceResultType::FINISHED;
 	}
 	bool IsSource() const override { return true; }

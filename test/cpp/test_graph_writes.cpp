@@ -1,0 +1,166 @@
+#include "catch.hpp"
+
+#include "office_test_site.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <thread>
+#ifdef __linux__
+#include <unistd.h>
+#endif
+
+// Writing to an attached SharePoint list and an attached workbook, against a server on the loopback interface.
+
+using namespace erpl_web::test_support;
+
+namespace {
+
+const std::string kSite = "/v1.0/sites/h,1,2";
+const std::string kItemsWithFields = R"({"value":[{"id":"7","fields":{"Title":"one","Amount":1}},{"id":"8","fields":{"Title":"two","Amount":2}}]})";
+
+void ServeList(Office &office, int delay = 0) {
+    office.server.OnPath(kSite, CannedResponse::Json(R"({"id":"h,1,2"})"));
+    office.server.OnPath(kSite + "/lists", CannedResponse::Json(R"({"value":[{"id":"11111111-2222-3333-4444-555555555555","displayName":"Orders"}]})").DelayedBy(delay));
+    office.server.OnMatch([](const RecordedRequest &r) { return Contains(r.path, "/columns") && Contains(r.path, "/lists/"); },
+                          CannedResponse::Json(R"({"value":[{"name":"Title","text":{}},{"name":"Amount","number":{}}]})"));
+}
+
+void ServeItems(Office &office) {
+    office.server.OnMatch([](const RecordedRequest &r) { return r.method == "GET" && r.path == kItems; }, CannedResponse::Json(kItemsWithFields));
+}
+
+void ServeWorkbook(Office &office, int delay = 0) {
+    office.server.OnPath(kWorkbook + "/tables", CannedResponse::Json(R"({"value":[{"name":"T"}]})").DelayedBy(delay));
+    office.server.OnPath(kWorkbook + "/tables/T/columns", CannedResponse::Json(R"({"value":[{"name":"Name","index":0}]})"));
+    office.server.OnPath(kWorkbook + "/createSession", CannedResponse::Json(R"({"id":"session-1"})"));
+    office.server.OnPath(kWorkbook + "/closeSession", CannedResponse::Json("{}"));
+}
+
+const char *const kAttachList = "ATTACH 'h,1,2' AS sp (TYPE sharepoint_lists, SECRET 'g')";
+const char *const kAttachWorkbook = "ATTACH 'round5-test.xlsx' AS wb (TYPE excel_workbook, SECRET 'g')";
+
+std::vector<RecordedRequest> Sent(Office &office, const std::string &method) {
+    auto all = office.server.Requests();
+    all.erase(std::remove_if(all.begin(), all.end(), [&](const RecordedRequest &r) { return r.method != method; }), all.end());
+    return all;
+}
+
+#ifdef __linux__
+// What is written to the standard error output, which nobody sees until this ends.
+class StandardError {
+public:
+    StandardError() : file(std::tmpfile()), before(dup(2)) { dup2(fileno(file), 2); }
+    ~StandardError() { Text(); }
+
+    std::string Text() {
+        if (before >= 0) {
+            std::fflush(stderr);
+            dup2(before, 2);
+            close(before);
+            before = -1;
+            std::rewind(file);
+            for (int c; (c = std::fgetc(file)) != EOF;) {
+                text += static_cast<char>(c);
+            }
+            std::fclose(file);
+        }
+        return text;
+    }
+
+private:
+    std::FILE *file;
+    int before;
+    std::string text;
+};
+#endif
+
+} // namespace
+
+TEST_CASE("a write that fails says how many rows it has written", "[graph][writes]") {
+    Office office;
+    ServeList(office);
+    ServeItems(office);
+    ServeWorkbook(office);
+    REQUIRE(office.Run(kAttachList) == "ok");
+    REQUIRE(office.Run(kAttachWorkbook) == "ok");
+    const std::string copy = "COPY (SELECT 'r' || i AS \"Title\" FROM range(5) t(i)) TO 'h,1,2' (FORMAT graph_sharepoint_list, "
+                             "list '11111111-2222-3333-4444-555555555555', site 'h,1,2', secret 'g')";
+    const std::string insert = "INSERT INTO sp.Orders (\"Title\") SELECT 'r' || i FROM range(5) t(i)";
+    const auto created = CannedResponse::Json(R"({"id":"1"})", 201);
+    const auto write = GENERATE(true, false) ? copy : insert;
+    SECTION("the service refuses the third") {
+        office.server.OnPathSequence(kItems, {created, created, CannedResponse::Error(400, R"({"error":{"code":"invalidRequest"}})")});
+        const auto text = office.Run(write);
+        INFO(text);
+        CHECK(Contains(text, "HTTP 400"));
+        CHECK(Contains(text, "\n2 rows were written before that and stay written."));
+        CHECK_FALSE(Contains(text, "may"));
+    }
+    SECTION("the connection breaks at the third") {
+        office.server.OnPathSequence(kItems, {created, created, CannedResponse::Json(R"({"id":"1"})", 201).TruncatedAfter(3)});
+        const auto text = office.Run(write);
+        INFO(text);
+        CHECK(Contains(text, "Failed to read connection error"));
+        CHECK(Contains(text, "\n2 rows were written before that and stay written. The next one may have been written, too."));
+    }
+    SECTION("Ctrl-C at the third") {
+        auto slow = created;
+        office.server.OnPathSequence(kItems, {created, created, slow.DelayedBy(1500)});
+        std::string text;
+#ifdef __linux__
+        StandardError told;
+#endif
+        std::thread query([&] { text = office.Run(write); });
+        CHECK(office.server.WaitForRequests(3, kItems));
+        office.Con().Interrupt();
+        query.join();
+        INFO(text);
+        CHECK(Contains(text, "INTERRUPT Error: Interrupted!"));
+#ifdef __linux__ // DuckDB has its own error for this, so the user reads it beside that. The third was under way and has got its answer.
+        CHECK(told.Text() == "The statement ended early. 3 rows were written before that and stay written.\n");
+#endif
+    }
+}
+
+TEST_CASE("a write of many rows at once that fails says what is known", "[graph][writes]") {
+    Office office;
+    ServeWorkbook(office);
+    REQUIRE(office.Run(kAttachWorkbook) == "ok");
+    const auto broken = CannedResponse::Json("{}", 201).TruncatedAfter(1);
+    SECTION("COPY sends all of them in one request") {
+        office.server.OnPath(kWorkbook + "/tables/T/rows/add", broken);
+        const auto text = office.Run("COPY (SELECT 'x' AS Name FROM range(3)) TO 'round5-test.xlsx' (FORMAT graph_excel_table, table 'T', secret 'g')");
+        INFO(text);
+        CHECK(Contains(text, "\nNo rows were written before that. The next 3 may have been written, too."));
+    }
+    SECTION("INSERT sends as many as DuckDB hands over") {
+        office.server.OnPathSequence(kWorkbook + "/tables/T/rows/add", {CannedResponse::Json("{}", 201), broken});
+        const auto text = office.Run("INSERT INTO wb.T SELECT 'x' FROM range(3000)");
+        INFO(text);
+        CHECK(Contains(text, "\n2048 rows were written before that and stay written. The next 952 may have been written, too."));
+    }
+}
+
+#ifdef __linux__
+TEST_CASE("a source that fails later does not hide what is written", "[graph][writes]") {
+    Office office;
+    ServeWorkbook(office);
+    REQUIRE(office.Run(kAttachWorkbook) == "ok");
+    office.server.OnPath(kWorkbook + "/tables/T/rows/add", CannedResponse::Json("{}", 201));
+    StandardError told;
+    CHECK(Contains(office.Run("INSERT INTO wb.T SELECT if(i = 2500, error('bad row'), 'r') FROM range(3000) t(i)"), "bad row"));
+    CHECK(told.Text() == "The statement ended early. 2048 rows were written before that and stay written.\n");
+}
+#endif
+
+TEST_CASE("a DELETE that fails says how many items are gone", "[graph][writes]") {
+    Office office;
+    ServeList(office);
+    ServeItems(office);
+    REQUIRE(office.Run(kAttachList) == "ok");
+    office.server.OnMatchSequence([](const RecordedRequest &r) { return r.method == "DELETE"; }, {CannedResponse::Error(204), CannedResponse::Error(403)});
+    const auto text = office.Run("DELETE FROM sp.Orders");
+    INFO(text);
+    CHECK(Contains(text, "\n1 row was deleted before that and stays deleted."));
+}
+

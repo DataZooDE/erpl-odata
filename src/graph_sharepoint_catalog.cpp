@@ -151,16 +151,16 @@ static void SharePointListScan(duckdb::ClientContext &context,
 
 // Shared global sink state for all three write operators
 struct SharePointWriteGlobalState : public GlobalSinkState {
-	explicit SharePointWriteGlobalState(std::shared_ptr<HttpAuthParams> auth_params_,
-	                                    std::string site_id_, std::string list_id_)
+	SharePointWriteGlobalState(std::shared_ptr<HttpAuthParams> auth_params_,
+	                                    std::string site_id_, std::string list_id_,
+	                                    const char *verb)
 	    : auth_params(std::move(auth_params_)), site_id(std::move(site_id_)),
-	      list_id(std::move(list_id_)), affected_count(0) {}
+	      list_id(std::move(list_id_)), rows(verb) {}
 
 	std::shared_ptr<HttpAuthParams> auth_params;
 	std::string site_id;
 	std::string list_id;
-	std::mutex lock;
-	idx_t affected_count;
+	RowsWritten rows;
 };
 
 // -------------------------------------------------------------------------------------------------
@@ -180,7 +180,7 @@ public:
 
 	// Sink interface
 	unique_ptr<GlobalSinkState> GetGlobalSinkState(ClientContext &context) const override {
-		return make_uniq<SharePointWriteGlobalState>(auth_params_, site_id_, list_id_);
+		return make_uniq<SharePointWriteGlobalState>(auth_params_, site_id_, list_id_, "written");
 	}
 	unique_ptr<LocalSinkState> GetLocalSinkState(ExecutionContext &context) const override {
 		return make_uniq<LocalSinkState>();
@@ -192,14 +192,13 @@ public:
 
 		for (idx_t row = 0; row < chunk.size(); row++) {
 			const std::string fields_json = DataChunkRowToSharePointFieldsJson(chunk, row, column_names_);
-			client.CreateListItem(g.site_id, g.list_id, fields_json);
+			g.rows.One([&] { client.CreateListItem(g.site_id, g.list_id, fields_json); });
 		}
-		lock_guard<std::mutex> lk(g.lock);
-		g.affected_count += chunk.size();
 		return SinkResultType::NEED_MORE_INPUT;
 	}
 	SinkFinalizeType Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
 	                          OperatorSinkFinalizeInput &input) const override {
+		input.global_state.Cast<SharePointWriteGlobalState>().rows.Finish();
 		return SinkFinalizeType::READY;
 	}
 	bool IsSink() const override { return true; }
@@ -213,7 +212,7 @@ public:
 	                                 OperatorSourceInput &input) const override {
 		auto &g = sink_state->Cast<SharePointWriteGlobalState>();
 		duckdb_compat::SetChildCardinality(chunk, 1);
-		chunk.SetValue(0, 0, Value::BIGINT(NumericCast<int64_t>(g.affected_count)));
+		chunk.SetValue(0, 0, Value::BIGINT(NumericCast<int64_t>(g.rows.Count())));
 		return SourceResultType::FINISHED;
 	}
 	bool IsSource() const override { return true; }
@@ -241,7 +240,7 @@ public:
 
 	// Sink interface
 	unique_ptr<GlobalSinkState> GetGlobalSinkState(ClientContext &context) const override {
-		return make_uniq<SharePointWriteGlobalState>(auth_params_, site_id_, list_id_);
+		return make_uniq<SharePointWriteGlobalState>(auth_params_, site_id_, list_id_, "deleted");
 	}
 	unique_ptr<LocalSinkState> GetLocalSinkState(ExecutionContext &context) const override {
 		return make_uniq<LocalSinkState>();
@@ -256,14 +255,13 @@ public:
 			if (id_val.IsNull()) {
 				continue;
 			}
-			client.DeleteListItem(g.site_id, g.list_id, id_val.ToString());
+			g.rows.One([&] { client.DeleteListItem(g.site_id, g.list_id, id_val.ToString()); });
 		}
-		lock_guard<std::mutex> lk(g.lock);
-		g.affected_count += chunk.size();
 		return SinkResultType::NEED_MORE_INPUT;
 	}
 	SinkFinalizeType Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
 	                          OperatorSinkFinalizeInput &input) const override {
+		input.global_state.Cast<SharePointWriteGlobalState>().rows.Finish();
 		return SinkFinalizeType::READY;
 	}
 	bool IsSink() const override { return true; }
@@ -277,7 +275,7 @@ public:
 	                                 OperatorSourceInput &input) const override {
 		auto &g = sink_state->Cast<SharePointWriteGlobalState>();
 		duckdb_compat::SetChildCardinality(chunk, 1);
-		chunk.SetValue(0, 0, Value::BIGINT(NumericCast<int64_t>(g.affected_count)));
+		chunk.SetValue(0, 0, Value::BIGINT(NumericCast<int64_t>(g.rows.Count())));
 		return SourceResultType::FINISHED;
 	}
 	bool IsSource() const override { return true; }
@@ -313,7 +311,7 @@ public:
 
 	// Sink interface
 	unique_ptr<GlobalSinkState> GetGlobalSinkState(ClientContext &context) const override {
-		return make_uniq<SharePointWriteGlobalState>(auth_params_, site_id_, list_id_);
+		return make_uniq<SharePointWriteGlobalState>(auth_params_, site_id_, list_id_, "updated");
 	}
 	unique_ptr<LocalSinkState> GetLocalSinkState(ExecutionContext &context) const override {
 		return make_uniq<LocalSinkState>();
@@ -355,14 +353,13 @@ public:
 			}
 			fields_json += '}';
 
-			client.UpdateListItem(g.site_id, g.list_id, item_id, fields_json);
+			g.rows.One([&] { client.UpdateListItem(g.site_id, g.list_id, item_id, fields_json); });
 		}
-		lock_guard<std::mutex> lk(g.lock);
-		g.affected_count += chunk.size();
 		return SinkResultType::NEED_MORE_INPUT;
 	}
 	SinkFinalizeType Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
 	                          OperatorSinkFinalizeInput &input) const override {
+		input.global_state.Cast<SharePointWriteGlobalState>().rows.Finish();
 		return SinkFinalizeType::READY;
 	}
 	bool IsSink() const override { return true; }
@@ -376,7 +373,7 @@ public:
 	                                 OperatorSourceInput &input) const override {
 		auto &g = sink_state->Cast<SharePointWriteGlobalState>();
 		duckdb_compat::SetChildCardinality(chunk, 1);
-		chunk.SetValue(0, 0, Value::BIGINT(NumericCast<int64_t>(g.affected_count)));
+		chunk.SetValue(0, 0, Value::BIGINT(NumericCast<int64_t>(g.rows.Count())));
 		return SourceResultType::FINISHED;
 	}
 	bool IsSource() const override { return true; }

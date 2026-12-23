@@ -425,6 +425,14 @@ std::string ReasonOf(const std::exception &e)
     return duckdb::ErrorData(e).RawMessage();
 }
 
+bool MayHaveWritten(const std::exception &e)
+{
+    const auto info = duckdb::ErrorData(e).ExtraInfo();
+    const auto sent = info.find(REQUEST_SENT);
+    const auto status = info.find("status_code");
+    return (sent != info.end() && sent->second == "maybe") || (status != info.end() && status->second[0] == '5');
+}
+
 void CheckCancelled(const std::exception &e)
 {
     if (duckdb::ErrorData(e).Type() == duckdb::ExceptionType::INTERRUPT) {
