@@ -104,7 +104,7 @@ are read by DuckDB, not by this client.
 
 | Subject | Before | After |
 |---|---|---|
-| Server drops a TLS connection during an upload | the DuckDB process ends | `Failed to write connection error for HTTP POST to '...'` |
+| Server drops a TLS connection during an upload | the DuckDB process ends | `Failed to write connection error for HTTP POST to '...': <reason>`. If the server said why before it hung up, that answer |
 | POST, PUT, PATCH, DELETE after a time-out, broken connection, 408, 418, 503 or 504 | sent up to 3 times: possible duplicates [M: broken connection and each status, with POST] | sent once. Repeated only after 429 or if it never left |
 | Authorization code | the same: a code works once, so the repeat hides the real error | sent again only if the site cannot have seen it |
 | `headers := MAP{'Authorization': ...}` with trace level DEBUG | the token is in the trace [M] | `Bearer ***`; other headers by the known list of names |
@@ -117,6 +117,14 @@ are read by DuckDB, not by this client.
 | Several queries need a Datasphere login at once | each opens a browser, all but one fail because the port is in use | one after the other; a renewed login serves all of them |
 | `token_url` in a Datasphere secret | only for client credentials | also for the code of a browser login and for refresh tokens |
 | Token endpoint error for Datasphere | repeats the raw answer | status and the site's description, without secrets |
+| Datasphere login whose answer is lost on the way | (the browser opened every time) | the old refresh token is sent once more, and again by the next statement. The browser opens only if the server refuses it |
+| Datasphere token refused by the service (client credentials) | every statement fails until it ends | a new one is asked for, within the statement and after it |
+| `CONFIG_FILE` of a Datasphere secret | read whatever DuckDB allows | obeys `enable_external_access`, `allowed_paths` and `allowed_directories` |
+| `UPDATE` on an attached SharePoint list | INTERNAL error, the database is unusable [M] | works; `id` cannot be changed |
+| `INSERT`, `UPDATE`, `DELETE ... RETURNING` on SharePoint, `INSERT ... RETURNING` on Excel | uninitialised memory | `RETURNING is not supported for ...`, before anything is written |
+| Delta Sharing lists | read only from `shares`, `schemas`, `tables`; the protocol's `items` gave no rows; one page | both, every page |
+| Delta Sharing answers that are cut off, or a web page | 0 rows, or some | an error |
+| Parameters of a Datasphere view with a space, `&`, `/`, `?`, `#` or `%` | a broken or another address | encoded |
 | New refresh token without `expires_in` (Entra) | lost | stored |
 | Prepared `http_get` that was redirected | the next execution asks the redirect's target directly [M] | starts at the given URL each time |
 
@@ -125,19 +133,23 @@ are read by DuckDB, not by this client.
 | Subject | Before | After |
 |---|---|---|
 | Reads after 502 | returned at once [M: with POST] | up to 3 tries, then returned as before |
-| 408, 418 | 3 tries, then an error [M] | 1 try, the same error (question 2) |
-| `Retry-After` | ignored: 3 tries within 0.1 s [M] | waited for, up to 60 s each time. A 429 or 503 also pauses other requests of the same login to the same site |
+| 418 | 3 tries, then an error [M] | 1 try, the same error (question 2) |
+| `Retry-After` | ignored: 3 tries within 0.1 s [M] | waited for, up to 60 s each time. A 429, or a 503 with `Retry-After`, also pauses other requests of the same login to the same site, but none longer than its own time-out. A 503 without it concerns that request only |
 | Pauses between tries | 0, then 100 ms [M] | 100 ms, then 200 ms |
 | Connections | a new one for each request and redirect [M] | reused for reads |
-| Ctrl-C | waits for the request | ends a read at once; a write that has left is waited for. An Excel workbook session is still closed, for up to 10 s |
+| Ctrl-C | waits for the request | ends a read at once; a write that has left is waited for. An Excel workbook session is still closed, for up to 10 s, and without waiting for a pause. Who waits for a catalog that another query loads can stop, too |
 | Delta Sharing time-out (30 s) | reported only after the request has ended by itself | reported after 30 s |
 | `User-Agent` | `cpp-httplib/0.53.1` [M] | `erpl-odata/<version>`, unless given in `headers` |
 | `Accept-Encoding` | sent empty [M] | `gzip`, unless given in `headers`. A decoded answer shows no `Content-Encoding` and `Content-Length` in `headers` |
 | Encoded queries on DuckDB 1.5.6 | httplib 0.27 rebuilds the query by other rules than 0.53.1 | both lines send what 2.0.1 sends today |
-| `url_encode := false` with a raw space in the URL | a broken request line is sent | an error that names the reason |
+| `url_encode := false` with a raw space in the URL | a broken request line is sent | an error: write `%20` |
 | Largest answer | no limit | 4 GiB after decoding, which a DuckDB string cannot exceed anyway |
-| Microsoft tokens (client credentials) | a new token for every use | kept in memory until a minute before they end |
-| A client credentials token refused with 401 | error | a read asks for one new token and tries again, unless the secret was changed or dropped since |
+| Microsoft tokens (client credentials) | a new token for every use | kept in memory until a minute before they end. A 401 or 403 drops the token, and `CREATE OR REPLACE SECRET` starts with a new one |
+| A client credentials token refused with 401 | error | reads and writes ask for one new token and go on, unless the secret was changed or dropped since |
+| Write of many rows that fails or is interrupted | the error | also how many rows are written, and whether the next may be, too; after Ctrl-C on stderr |
+| No answer | `<reason> error for HTTP GET to '<url>'` | the same, then `: ` and what exactly went wrong |
+| IPv6 addresses such as `https://[::1]/` | cannot connect [M] | work. Plain `http` to one is still refused where a login goes along |
+| Several Datasphere logins at once | (each opened a browser) | wait only for the same login; browser logins are one at a time |
 | Order of the entries in the `headers` map of an answer | alphabetical | as the server sent them |
 | `Host` in `headers` after a redirect to another origin | sent along | dropped |
 | `$metadata` answered with 5xx other than 502, 503, 504 | 3 tries | 3 tries; 502, 503 and 504 are no longer multiplied by the tries of the client |
@@ -148,7 +160,7 @@ are read by DuckDB, not by this client.
 
 **Stays, and is pinned by tests before anything moves**
 
-- Error texts: `<reason> error for HTTP <method> to '<url>'` (IO Error) and `Request returned HTTP <n> for HTTP <method> to '<url>'`
+- Error texts: `<reason> error for HTTP <method> to '<url>'` (IO Error, now with more after it) and `Request returned HTTP <n> for HTTP <method> to '<url>'`
   (HTTP Error, for 408, 418, 429, 503, 504). Other statuses are rows [M]. Our own code reads these texts
   (`odata_error_mapping.cpp`, `business_central_errors`).
 - Redirects: 301, 302, 303, 307, 308, at most 10; 301 to 303 turn a write into a GET without body [M: 302]; relative `Location`;
@@ -225,14 +237,34 @@ The same scan varies by up to 100 MB from run to run, with the old client too, s
 1. **`enable_external_access = false` refuses every request of this extension**, tokens and browser logins included. There is no
    setting that makes an exception. The error names the setting. This is a **breaking change** for setups that relied on the gap, and
    the pull request has to list it as one.
-2. **408 and 418** are not repeated any more.
+2. **418** is not repeated any more; **408** is, but only for reads.
 3. **`Host`, `Connection`, `Content-Length` in `headers`:** `Host` keeps working. The connection, the certificate and the login still go
    by the origin of the URL, and a redirect to another origin drops the header. `Connection` and `Content-Length` are ignored.
 4. **Proxies** stay without effect. `docs/TLS.md` says so.
 5. **ODP initial load:** still repeated after a time-out. A repeat could open a second subscription in SAP. **Untested**: that needs an
    SAP system.
-6. **Datasphere refresh token:** used before the browser opens again. If it is refused, the browser opens as before.
+6. **Datasphere refresh token:** used before the browser opens again. If it is refused, the browser opens as before. SAP takes a refresh
+   token once. If the answer is lost, it held the only successor, so sending the old one again cannot lose anything more: it works if
+   the server had not got that far, and otherwise the server says so. It is sent twice in one statement, then the statement fails, and
+   the next one tries again.
 7. **Tests that use public servers:** transport tests use the local server. The others stay, and were not run for this move.
+8. **What makes a whole site pause:** 429, and 503 with `Retry-After`. A 503 alone also comes from one broken page or a service that is
+   down, and then a pause would only hold up what works.
+9. **A refused token** (401, 403) is dropped at once. After a 401 the request goes on with a new one. After a 403 it does not, as a new
+   token has the same rights in most cases; the next statement gets one, which has a right that was granted in the meantime.
+10. **How many rows are written.** Nothing takes back rows in SharePoint or Excel. The error names the rows that the service confirmed.
+    It adds that the next may be written if the request had left and its answer did not come, or was a 5xx. After Ctrl-C, or if the
+    source of the rows fails, DuckDB reports an error of its own; then the count goes to stderr.
+
+**Known, and not changed here**
+
+- **ODP delta token.** `odp_odata_read` moves the stored delta token on when the last page is read, on a connection of its own. If the
+  statement around it (`INSERT INTO ... SELECT`) is rolled back afterwards, the next read starts behind rows that nobody has. Proposal:
+  store the new token as "read, not confirmed", and confirm it with the next successful call or with the commit of the transaction;
+  until then the old one stays, and SAP keeps its delta for it.
+- **Several queries renew one refresh token.** They wait for each other in this process, but the secret is written in the transaction of
+  each query. Two that do it at the same time can still end with DuckDB's `write-write conflict`. The new tokens are not lost, they are
+  in memory. Proposal: write them to the secret in a transaction of their own, by the one that got them, and never fail a query for it.
 
 **Rules for `QueryScope`.** It is per thread and nests. It is opened in every callback that can send (bind, init, scan, catalog entry
 points, secret creation), restores the outer one when it ends, also after an exception, and is never kept longer than the callback.
