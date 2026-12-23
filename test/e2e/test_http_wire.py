@@ -117,8 +117,8 @@ class Requests(CliTest):
 
     def test_logins_of_secrets(self):
         site = self.site()
-        self.run_sql(f"CREATE TEMP SECRET b (TYPE http_basic, username 'u', password 'p', SCOPE '{site.url}/b');"
-                   f"CREATE TEMP SECRET t (TYPE http_bearer, token 'tok', SCOPE '{site.url}/t');"
+        self.run_sql(f"CREATE TEMPORARY SECRET b (TYPE http_basic, username 'u', password 'p', SCOPE '{site.url}/b');"
+                   f"CREATE TEMPORARY SECRET t (TYPE http_bearer, token 'tok', SCOPE '{site.url}/t');"
                    + "".join(f"SELECT status FROM http_get('{site.url}/{place}/x');" for place in "btn"))
         logins = {r.path: r.header("Authorization") for r in site.requests}
         self.assertEqual(logins, {"/b/x": "Basic dTpw", "/t/x": "Bearer tok", "/n/x": None})

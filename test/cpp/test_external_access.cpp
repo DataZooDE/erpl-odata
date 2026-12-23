@@ -214,7 +214,9 @@ TEST_CASE("without external access no function sends a request", "[external_acce
     for (const auto &sql : statements) {
         const auto error = ErrorOf(con, sql);
         INFO(sql << "\n" << error);
-        CHECK(error.find(REFUSED) != std::string::npos);
+        // DuckDB 1.5 wants httpfs for a path that starts with http, before this extension is asked.
+        const bool refused_by_duckdb = sql.find("ATTACH 'http") == 0 && error.find("requires extension 'httpfs'") != std::string::npos;
+        CHECK((refused_by_duckdb || error.find(REFUSED) != std::string::npos));
     }
     CHECK(server.RequestCount() == 0);
 }
