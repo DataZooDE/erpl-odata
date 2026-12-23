@@ -578,7 +578,7 @@ Before writing new code:
 4. **Minimize code footprint** by extracting and sharing utilities
 
 Common reusable components in this extension:
-- `HttpClient` - All HTTP requests should use this base client
+- `HttpSender` - every request goes through it (`http_send.hpp`), in a `QueryScope`
 - `ODataContent` - Response parsing; reuse for new OData-like services
 - `SecretProvider` - Authentication; extend for new secret types
 - `ODataEntitySetResponse` - Response handling; adapt for similar APIs
@@ -1195,7 +1195,7 @@ HTTP responses are parsed into `ODataContent` objects that provide both raw cont
 4. Add secret/authentication handling if needed
 5. Register functions in extension entry point
 6. Create test file in `test/sql/` with appropriate fixtures
-7. Reuse `HttpClient` and `SecretProvider` abstractions where possible
+7. Reuse `HttpSender` and `SecretProvider` abstractions where possible
 
 ## Testing Considerations
 

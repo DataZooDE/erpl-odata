@@ -268,14 +268,7 @@ public:
     std::optional<uint32_t> GetMaxPageSize() const { return max_page_size_; }
 
 protected:
-    // Deliberately the bare client, not CachingHttpClient. That wrapper is a process-wide
-    // 30s response cache keyed on method + URL + body hash, with credentials excluded from
-    // the key. Nothing that repeats ever reached it - DoMetadataHttpGet bypasses it because
-    // the EDM is cached separately, and ProbeUrl builds its own client - so its only traffic
-    // was nextLink pages, each fetched exactly once. That is a 0% hit rate with 100%
-    // retention: every page body of every scan held for 30s, unbounded. The one case where
-    // the key did match was the same page URL under two different credentials, which served
-    // one caller's rows to another.
+    // No response cache in between: nothing here asks for the same page twice, and a cache once served one user's rows to another.
     std::shared_ptr<HttpSender> http_client;
     // The pagination cursor. Server-driven paging assigns the service-supplied
     // @odata.nextLink / __next to this, so it is NOT a trustworthy identity for the
@@ -375,7 +368,7 @@ protected:
     }
 
     // Metadata is fetched through the injected client (GitHub #83). No
-    // IHttpClient/virtual-SendRequest seam is layered on top of that, and none
+    // virtual SendRequest is layered on top of that, and none
     // is planned: $metadata is served to the tests over real HTTP by
     // ODataTestServer (test/cpp/include/odata_test_server.hpp) from the
     // committed EDMX fixtures. That covers the fixture use case the issue was
@@ -430,7 +423,7 @@ protected:
         // wire-safety bar as a nextLink before it is sent. The check covers everything
         // except the fragment - scheme, host, port, path and query. Checking ToPathQuery()
         // alone left the HOST unchecked, and the host is service-chosen here through
-        // @odata.context: HttpUrl's parser accepts CR/LF inside it, and httplib composes the
+        // @odata.context: HttpUrl's parser accepts CR/LF inside it, and the transport composes the
         // Host header from it. The sanitizer only removes a query after /$metadata, so a
         // hostile PATH survives it. This seam was missed once when the ORIGIN guard was
         // added below, which is why the check lives in the function and not at its caller.

@@ -1,4 +1,5 @@
 #include "odp_subscription_repository.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "tracing.hpp"
 
@@ -345,7 +346,7 @@ std::string OdpSubscriptionRepository::CreateSubscription(const std::string& ser
                 // reach this INSERT again.
                 return CreateSubscription(service_url, entity_set_name, secret_name);
             }
-            std::this_thread::sleep_for(RACE_LOOKUP_INTERVAL);
+            SleepInQuery(RACE_LOOKUP_INTERVAL);
         }
         throw;
     }

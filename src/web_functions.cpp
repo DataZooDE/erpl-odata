@@ -125,7 +125,7 @@ static Value CreateHttpHeaderFromArgs(TableFunctionBindInput &input)
     PopulateHeadersFromHeadersParam(named_params, header_keys, header_vals);
 
     // NOTE: Content-Type is NOT added here because it's handled separately via the content_type
-    // parameter passed to HttpRequest constructor and then to httplib. Adding it here would cause
+    // parameter passed to HttpRequest constructor and then to the transport. Adding it here would cause
     // duplicate Content-Type headers which breaks some servers (e.g., GENESIS API returns 400).
     // See GitHub issue #3.
 

@@ -718,7 +718,7 @@ std::string ODataUrlCodec::normalizeExpand(const std::string &expand_value) {
 // place encoding happens. That is the point: values used to be encoded by whoever produced
 // them and then re-emitted raw here, so a caller's %20 came back out as a literal space.
 // On OData paths that splits the request line, because every OData request sets
-// url_encode = false and httplib writes the target verbatim (GitHub #227).
+// url_encode = false and the target goes out verbatim (GitHub #227).
 //
 // The rules differ per option because OData puts structure inside some values:
 //

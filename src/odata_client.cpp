@@ -254,7 +254,7 @@ std::shared_ptr<ODataEntitySetResponse> ODataEntitySetClient::Get(bool get_next)
         // failing. See GitHub #78.
         // The next link is chosen by the SERVICE and goes into the request line, which is
         // written verbatim on this path - every OData request sets url_encode = false, which
-        // installs the verbatim target writer, so httplib's own escaping does not apply. A
+        // sends the target as it is, so nothing escapes it. A
         // link carrying CR/LF keeps its host (HttpUrl's parser matches both inside the path
         // and query), passes the same-origin check, and would inject a header onto a request
         // carrying the caller's credentials.

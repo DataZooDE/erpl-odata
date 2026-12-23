@@ -56,7 +56,7 @@ bool LooksLikeAbsoluteHttpUrl(const std::string &value);
 // Shares its scheme test with LooksLikeAbsoluteHttpUrl so predicate and strip cannot drift.
 // True when `url` can be put on the wire as-is.
 //
-// A URL goes into the REQUEST LINE, which httplib writes verbatim: `s += path` then
+// A URL goes into the REQUEST LINE, which is written verbatim: `s += path` then
 // `" HTTP/1.1\r\n"`, with no validation - unlike header values, which it does validate.
 // HttpUrl's parser captures path and query as [^?#]* and \?[^#]*, both of which match CR
 // and LF, so a service-supplied link like ".../x\r\nX-Foo: bar" parses cleanly, keeps its
@@ -186,7 +186,7 @@ public:
     // ODataClientFactory::ProbeUrl -- decode values when they parse them, so both must
     // encode on the way out. They used to re-emit raw, which turned a caller's %20 into a
     // literal space; a space ends the request target, and OData paths set url_encode =
-    // false so httplib never re-encodes it. Sharing one function is what keeps the two
+    // false so it is never encoded again. Sharing one function is what keeps the two
     // sites from drifting, which is how one of them stayed broken. See GitHub #227.
     static std::string encodeQueryValueForOption(const std::string &key, const std::string &value);
 };

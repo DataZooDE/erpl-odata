@@ -199,7 +199,7 @@ Makefile                       # Build orchestration
 erpl_odata_extension (Entry Point)
     │
     ├── Foundation Layer
-    │   ├── HttpClient (libcurl-based, connection pooling)
+    │   ├── HttpSender (over datazoo-http: pool, retries, TLS)
     │   ├── ErplTracer (logging: TRACE/DEBUG/INFO/WARN/ERROR)
     │   ├── CharsetConverter (UTF-8, ISO-8859-1/15, Windows-1252)
     │   └── DuckDBArgumentHelper (parameter binding)

@@ -161,7 +161,7 @@ std::string GraphClient::GetServerSuppliedUrl(const std::string &url, const std:
     // not a safer fallback, it is just a different unknown. The one guarantee is that no
     // path out of here attaches credentials to a URL whose origin was not established.
     // Enforced HERE, not at the Graph call sites: a URL carrying CR/LF or a space is
-    // injected into the request line, which httplib writes without validating.
+    // injected into the request line, which the transport writes without validating.
     //
     // Every GRAPH follower of a service-supplied link goes through this function. It is NOT
     // the only such seam in the extension. The others, each carrying its own check:
