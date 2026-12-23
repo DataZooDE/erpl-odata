@@ -149,7 +149,7 @@ HttpUrl::HttpUrl(const std::string& url) {
 }
 
 void HttpUrl::ParseUrl(const std::string& url) {
-    const static std::regex re(R"(^(?:(https?):)?(?://(([^:/?#]*)(?::([^@/?#]*))?@)?([^:/?#]+)(?::(\d+))?)?([^?#]*)(\?[^#]*)?(#.*)?)");
+    const static std::regex re(R"(^(?:(https?):)?(?://(([^:/?#]*)(?::([^@/?#]*))?@)?(\[[^\]/?#]*\]|[^:/?#]+)(?::(\d+))?)?([^?#]*)(\?[^#]*)?(#.*)?)");
     std::smatch m;
     if (!std::regex_match(url, m, re)) {
         throw std::runtime_error("Invalid URL, cannot be parsed");

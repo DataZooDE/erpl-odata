@@ -487,7 +487,7 @@ static void ODataDescribeScan(
                 ? bind_data.service_client->GetMetadata()
                 : bind_data.entity_client->GetMetadata();
         } catch (const std::exception& e) {
-            throw InvalidInputException("Failed to fetch metadata: " + std::string(e.what()));
+            throw InvalidInputException("Failed to fetch metadata: " + erpl_odata::ReasonOf(e));
         }
         
         // Build result row

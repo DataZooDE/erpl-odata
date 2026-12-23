@@ -503,10 +503,10 @@ EntitySet ODataEntitySetClient::GetCurrentEntitySetType()
                         entity_set_name = candidate;
                         ERPL_TRACE_DEBUG("ODATA_CLIENT", "Resolved entity set from URL path: " + entity_set_name);
                     } else {
-                        throw std::runtime_error("Unable to resolve entity set from @odata.context or URL; metadata has multiple sets");
+                        throw std::runtime_error("the $metadata of the service names no entity set '" + candidate + "'");
                     }
                 } else {
-                    throw std::runtime_error("Unable to resolve entity set from @odata.context and metadata has multiple sets");
+                    throw std::runtime_error("the answer of the service has no @odata.context that says which entity set of its $metadata it is");
                 }
             }
         }

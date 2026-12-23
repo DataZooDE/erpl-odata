@@ -318,7 +318,7 @@ ODataReadBind(ClientContext &context, TableFunctionBindInput &input,
   } catch (const std::exception& e) {
     // Handle other exceptions with context
     throw duckdb::InvalidInputException("Failed to bind OData function for URL: " + url + 
-      ". Error: " + std::string(e.what()));
+      ". Error: " + erpl_odata::ReasonOf(e));
   }
 }
 

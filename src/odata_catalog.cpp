@@ -440,8 +440,8 @@ const Edmx &ODataCatalog::GetCachedMetadata() {
         } catch (const std::exception &e) {
             // Preserve the underlying cause (401, TLS failure, DNS failure, malformed EDMX, ...)
             // together with the service URL instead of degrading it into an empty schema.
-            throw duckdb::IOException(duckdb::StringUtil::Format(
-                "Failed to load OData metadata from '%s': %s", path_, std::string(e.what())));
+            CheckCancelled(e);
+            throw duckdb::IOException("Failed to load OData metadata from '%s': %s", path_, ReasonOf(e));
         }
     }
     return *cached_metadata;

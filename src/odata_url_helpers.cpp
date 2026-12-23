@@ -153,10 +153,7 @@ void RequireSecureOrLoopbackUrl(const std::string &url, const std::string &what)
         return;
     }
 
-    // Note: bracketed IPv6 is deliberately NOT accepted. HttpUrl's host class excludes
-    // ':', so "http://[::1]:8080" parses with host "[" and could never be dialled -
-    // advertising it as a supported loopback form would be advertising something that
-    // does not work.
+    // The IPv6 loopback address is deliberately NOT accepted: nobody has asked for it here.
     if (host == "localhost" || host == "127.0.0.1") {
         return;
     }

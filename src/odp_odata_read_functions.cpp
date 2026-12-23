@@ -87,7 +87,7 @@ duckdb::unique_ptr<duckdb::FunctionData> OdpODataReadBind(duckdb::ClientContext 
         // Handle other exceptions with context
         ERPL_TRACE_ERROR("ODP_ODATA_READ_BIND", "Binding failed: " + std::string(e.what()));
         throw duckdb::InvalidInputException("Failed to bind ODP OData function for URL: " + entity_set_url + 
-            ". Error: " + std::string(e.what()));
+            ". Error: " + erpl_odata::ReasonOf(e));
     }
 }
 

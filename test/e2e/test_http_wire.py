@@ -199,6 +199,19 @@ class Answers(CliTest):
         self.assertIn(f"Could not establish connection error for HTTP GET to '{site.url}/x'",
                       self.error(f"SELECT status FROM http_get('{site.url}/x');"))
 
+    def test_ipv6(self):
+        try:
+            site = self.site(host="::1")
+            secure = self.site(host="::1", certificate=self.certificate)
+        except OSError:
+            self.skipTest("this computer has no IPv6")
+        self.assertEqual(self.value(f"SELECT status, url FROM http_get('{site.url}/x');"), f"200|{site.url}/x")
+        self.assertEqual(site.requests[0].header("Host"), f"[::1]:{site.port}")
+        # the certificate is for localhost only: that is the reason, not the address
+        self.assertIn("SSL server hostname verification failed error",
+                      self.error(f"SET erpl_ca_cert_file = '{self.certificate[0]}'; "
+                                 f"SELECT status FROM http_get('https://[::1]:{secure.port}/x');"))
+
     def test_a_dropped_connection(self):
         site = self.site(lambda request: None)
         self.assertIn(f"Failed to read connection error for HTTP GET to '{site.url}/x'",

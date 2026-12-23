@@ -32,8 +32,8 @@ void RequireAccessTo(const std::string &host);
 // An answer that is an error everywhere: the site is busy or gives up. Never a page of data.
 bool IsBusyStatus(int status);
 
-// Why there is no answer, in the words that users and our own error mapping know.
-std::string TransportReason(const http::Attempt &attempt);
+// What a user reads if there is no answer: the words that they and our own error mapping know, then the reason.
+std::string NoAnswer(const http::Attempt &attempt, const std::string &asked);
 
 // Asks whether the query of this thread was cancelled.
 http::Canceller QueryStops();

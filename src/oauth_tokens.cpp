@@ -124,7 +124,7 @@ public:
             return e.what(); // nothing was sent
         }
         if (!last.Answered()) {
-            return TransportReason(last) + " for " + asked;
+            return NoAnswer(last, asked);
         }
         const auto status = last.response.status;
         std::string text;

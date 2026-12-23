@@ -821,8 +821,7 @@ void ODataReadBindData::EnsureBaseSchemaResolved() {
     const auto url = odata_client ? odata_client->Url() : std::string("<unknown>");
     if (!metadata_error_.empty()) {
       throw duckdb::IOException(
-          "Cannot determine the columns of '%s': its $metadata could not be read, and there "
-          "is no data row to take them from. %s",
+          "Cannot determine the columns of '%s': %s\nThere is no data row to take them from, either.",
           url, metadata_error_);
     }
     throw duckdb::IOException(

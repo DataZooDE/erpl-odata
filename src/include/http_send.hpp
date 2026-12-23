@@ -51,6 +51,9 @@ private:
     const bool outer;
 };
 
+// In a handler: ends it with DuckDB's own error instead of `e` if the query was cancelled, whatever somebody made of that on the way.
+void CheckCancelled(const std::exception &e);
+
 namespace detail
 {
 template <class T>
@@ -77,7 +80,12 @@ struct InQueryCall<RETURN(ARGS...), FN> {
         duckdb::ClientContext *context = nullptr;
         (TakeContext(context, args), ...);
         QueryScope scope(*context);
-        return FN(std::forward<ARGS>(args)...);
+        try {
+            return FN(std::forward<ARGS>(args)...);
+        } catch (const std::exception &e) {
+            CheckCancelled(e);
+            throw;
+        }
     }
 };
 } // namespace detail
@@ -120,6 +128,8 @@ std::string DecodeQueryPart(const std::string &text, bool plus_as_space);
 
 // Waits; ends at once with DuckDB's own error when the query is cancelled.
 void SleepInQuery(std::chrono::milliseconds time);
+// The message of `e`; what() of an exception of DuckDB is JSON.
+std::string ReasonOf(const std::exception &e);
 
 // Process-wide, like DuckDB's settings behind them. Read for every request, so a catalog that is already attached sees a change.
 struct TlsSettings {
@@ -135,11 +145,13 @@ struct TlsSettings {
 
 namespace erpl_web
 {
+using erpl_odata::CheckCancelled;
 using erpl_odata::CleanUpScope;
 using erpl_odata::HttpParams;
 using erpl_odata::HttpSender;
 using erpl_odata::InQuery;
 using erpl_odata::QueryScope;
+using erpl_odata::ReasonOf;
 using erpl_odata::SleepInQuery;
 using erpl_odata::TlsSettings;
 } // namespace erpl_web

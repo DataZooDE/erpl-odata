@@ -8,6 +8,7 @@
 #include "datazoo/http_duckdb/query.hpp"
 #include "datazoo/oauth2/provider.hpp"
 
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception/http_exception.hpp"
 #include "duckdb/logging/logger.hpp"
 
@@ -19,6 +20,7 @@
 #include <map>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 #ifndef _WIN32
 #include <pthread.h>
 #endif
@@ -191,6 +193,37 @@ http::Judgement Judge(const http::Attempt &answered)
         return {http::Verdict::FAILED, !answered.response.Header("retry-after").empty()};
     default:
         return http::JudgeByStatus(answered);
+    }
+}
+
+const char *const REQUEST_SENT = "request_sent"; // in the extra info of an exception
+
+std::unordered_map<std::string, std::string> SentInfo(const http::Attempt &attempt)
+{
+    return {{REQUEST_SENT, attempt.sent == http::Sent::NO ? "no" : "maybe"}};
+}
+
+// How a request ended without an answer, in our own words. Empty: only the library has some.
+std::string KindOfFailure(const http::Attempt &a)
+{
+    const auto starts = [&](const char *text) { return duckdb::StringUtil::StartsWith(a.error, text); };
+    switch (a.failure) {
+    case http::Failure::RESOLVE:
+    case http::Failure::CONNECT:
+        return duckdb::StringUtil::EndsWith(a.error, "no answer in time") ? "Connection timed out error"
+                                                                          : "Could not establish connection error";
+    case http::Failure::TLS:
+        return starts("the certificate is not for ") ? "SSL server hostname verification failed error"
+               : starts("the certificate of ")       ? "SSL server verification failed error"
+                                                     : "SSL connection failed error";
+    case http::Failure::SEND:
+        return "Failed to write connection error";
+    case http::Failure::RECEIVE:
+        return "Failed to read connection error";
+    case http::Failure::DEADLINE:
+        return "HTTP request timed out";
+    default:
+        return "";
     }
 }
 
@@ -387,6 +420,21 @@ void SleepInQuery(std::chrono::milliseconds time)
     }
 }
 
+std::string ReasonOf(const std::exception &e)
+{
+    return duckdb::ErrorData(e).RawMessage();
+}
+
+void CheckCancelled(const std::exception &e)
+{
+    if (duckdb::ErrorData(e).Type() == duckdb::ExceptionType::INTERRUPT) {
+        throw;
+    }
+    if (current_query) {
+        http::QueryCanceller(*current_query).Check();
+    }
+}
+
 // ----------------------------------------------------------------------
 
 TlsSettings TlsSettings::Get()
@@ -484,27 +532,10 @@ bool IsBusyStatus(int status)
     return status == 408 || status == 418 || status == 429 || status == 503 || status == 504;
 }
 
-std::string TransportReason(const http::Attempt &a)
+std::string NoAnswer(const http::Attempt &attempt, const std::string &asked)
 {
-    const auto starts = [&](const char *text) { return duckdb::StringUtil::StartsWith(a.error, text); };
-    switch (a.failure) {
-    case http::Failure::RESOLVE:
-    case http::Failure::CONNECT:
-        return duckdb::StringUtil::EndsWith(a.error, "no answer in time") ? "Connection timed out error"
-                                                                          : "Could not establish connection error";
-    case http::Failure::TLS:
-        return starts("the certificate is not for ") ? "SSL server hostname verification failed error"
-               : starts("the certificate of ")       ? "SSL server verification failed error"
-                                                     : "SSL connection failed error";
-    case http::Failure::SEND:
-        return "Failed to write connection error";
-    case http::Failure::RECEIVE:
-        return "Failed to read connection error";
-    case http::Failure::DEADLINE:
-        return "HTTP request timed out";
-    default:
-        return a.error;
-    }
+    const auto kind = KindOfFailure(attempt);
+    return kind.empty() ? attempt.error + " for " + asked : kind + " for " + asked + ": " + attempt.error;
 }
 
 http::Canceller QueryStops()
@@ -601,6 +632,9 @@ std::unique_ptr<HttpResponse> HttpSender::SendRequest(HttpRequest &request) cons
             http::Url url;
             url.origin = http::ParseUrl(request.url.ToSchemeHostAndPort()).origin;
             url.target = http_params.url_encode ? EncodeTarget(path_and_query) : path_and_query;
+            if (url.target.find(' ') != std::string::npos) {
+                throw std::invalid_argument("it has a space, and the address is sent as it is: write %20 instead");
+            }
             TraceRequest(request, path_and_query, http_params.url_encode);
             std::string authorization;
             auto message = ToWire(request, url, authorization);
@@ -619,11 +653,15 @@ std::unique_ptr<HttpResponse> HttpSender::SendRequest(HttpRequest &request) cons
         }
         auto &attempt = outcome.attempt;
         if (attempt.failure == http::Failure::CANCELLED) {
-            ThrowCancelled();
+            try {
+                ThrowCancelled();
+            } catch (const duckdb::InterruptException &e) {
+                throw duckdb::Exception(SentInfo(attempt), duckdb::ExceptionType::INTERRUPT, ReasonOf(e));
+            }
         }
         if (!attempt.Answered()) {
             ERPL_TRACE_ERROR("HTTP_RESPONSE", "Request failed: " + attempt.error);
-            throw duckdb::IOException("%s for %s", TransportReason(attempt), asked);
+            throw duckdb::IOException(SentInfo(attempt), "%s", NoAnswer(attempt, asked));
         }
         if (renewable && (attempt.response.status == 401 || attempt.response.status == 403)) {
             request.tokens->Refused();

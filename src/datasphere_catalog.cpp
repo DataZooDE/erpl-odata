@@ -604,7 +604,7 @@ duckdb::Value DatasphereDescribeBindData::FetchDetailedAnalyticalSchema(const st
         
             } catch (const std::exception& e) {
         ERPL_TRACE_INFO("DATASPHERE_CATALOG", "Failed to fetch detailed analytical schema from " + metadata_url + ": " + std::string(e.what()));
-        return "Detailed schema fetch error: " + std::string(e.what());
+        return "Detailed schema fetch error: " + ReasonOf(e);
     }
 }
 
@@ -1037,7 +1037,7 @@ void erpl_web::DatasphereDescribeBindData::LoadResourceDetails(duckdb::ClientCon
                         ERPL_TRACE_ERROR("DATASPHERE_CATALOG", "Failed to parse catalog response: " + std::string(e.what()));
                         throw duckdb::IOException(
                             "Could not parse the Datasphere catalog response for %s '%s': %s",
-                            resource_type, resource_id, e.what());
+                            resource_type, resource_id, ReasonOf(e));
                     }
                 } else {
                     ERPL_TRACE_ERROR("DATASPHERE_CATALOG", "Failed to get catalog response");
@@ -1116,7 +1116,7 @@ void erpl_web::DatasphereDescribeBindData::LoadResourceDetails(duckdb::ClientCon
         // wrong, which is what makes this a wrong answer rather than an error.
         ERPL_TRACE_ERROR("DATASPHERE_CATALOG",
                          "Failed to load " + resource_type + " details for '" + resource_id +
-                             "': " + e.what());
+                             "': " + ReasonOf(e));
         throw;
     }
 }
