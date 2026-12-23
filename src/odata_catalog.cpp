@@ -69,7 +69,7 @@ void ODataSchemaEntry::Alter(duckdb::CatalogTransaction transaction, duckdb::Alt
 void ODataSchemaEntry::Scan(duckdb::ClientContext &context, duckdb::CatalogType type, const std::function<void(duckdb::CatalogEntry &)> &callback) {
     QueryScope query(context);
     if (type == duckdb::CatalogType::TABLE_ENTRY) {
-        std::lock_guard<std::mutex> lock(tables_mutex);
+        const auto lock = LockInQuery(tables_mutex);
         if (!tables_loaded) {
             LoadTables();
             tables_loaded = true;
@@ -82,7 +82,7 @@ void ODataSchemaEntry::Scan(duckdb::ClientContext &context, duckdb::CatalogType 
 
 void ODataSchemaEntry::Scan(duckdb::CatalogType type, const std::function<void(duckdb::CatalogEntry &)> &callback) {
     if (type == duckdb::CatalogType::TABLE_ENTRY) {
-        std::lock_guard<std::mutex> lock(tables_mutex);
+        const auto lock = LockInQuery(tables_mutex);
         if (!tables_loaded) {
             LoadTables();
             tables_loaded = true;
@@ -100,7 +100,7 @@ void ODataSchemaEntry::DropEntry(duckdb::ClientContext &context, duckdb::DropInf
 duckdb::optional_ptr<duckdb::CatalogEntry> ODataSchemaEntry::GetEntry(duckdb::CatalogTransaction transaction, duckdb::CatalogType type, const std::string &name) {
     QueryScope query(transaction);
     if (type == duckdb::CatalogType::TABLE_ENTRY) {
-        std::lock_guard<std::mutex> lock(tables_mutex);
+        const auto lock = LockInQuery(tables_mutex);
         if (!tables_loaded) {
             LoadTables();
             tables_loaded = true;
@@ -116,7 +116,7 @@ duckdb::optional_ptr<duckdb::CatalogEntry> ODataSchemaEntry::GetEntry(duckdb::Ca
 duckdb::optional_ptr<duckdb::CatalogEntry> ODataSchemaEntry::LookupEntry(duckdb::CatalogTransaction transaction, const duckdb::EntryLookupInfo &lookup_info) {
     QueryScope query(transaction);
     if (lookup_info.GetCatalogType() == duckdb::CatalogType::TABLE_ENTRY) {
-        std::lock_guard<std::mutex> lock(tables_mutex);
+        const auto lock = LockInQuery(tables_mutex);
         if (!tables_loaded) {
             LoadTables();
             tables_loaded = true;
@@ -423,7 +423,7 @@ ODataServiceClient& ODataCatalog::GetServiceClient() {
 }
 
 const Edmx &ODataCatalog::GetCachedMetadata() {
-    std::lock_guard<std::mutex> lock(metadata_mutex);
+    const auto lock = LockInQuery(metadata_mutex);
     if (!cached_metadata) {
         try {
             // GetMetadata() populates the process-global EdmCache as a side effect. Taking the
@@ -448,7 +448,7 @@ const Edmx &ODataCatalog::GetCachedMetadata() {
 }
 
 void ODataCatalog::InvalidateCachedMetadata() {
-    std::lock_guard<std::mutex> lock(metadata_mutex);
+    const auto lock = LockInQuery(metadata_mutex);
     if (cached_metadata) {
         EdmCache::GetInstance().Invalidate(service_client.GetMetadataContextUrl());
     }

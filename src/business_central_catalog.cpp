@@ -109,7 +109,7 @@ optional_ptr<CatalogEntry> BcSchemaEntry::GetEntry(CatalogTransaction transactio
     if (type != CatalogType::TABLE_ENTRY) {
         return nullptr;
     }
-    std::lock_guard<std::mutex> lock(tables_mutex);
+    const auto lock = LockInQuery(tables_mutex);
     if (!tables_loaded) {
         LoadTables();
         tables_loaded = true;
@@ -134,7 +134,7 @@ void BcSchemaEntry::Scan(ClientContext &context, CatalogType type, const std::fu
     if (type != CatalogType::TABLE_ENTRY) {
         return;
     }
-    std::lock_guard<std::mutex> lock(tables_mutex);
+    const auto lock = LockInQuery(tables_mutex);
     if (!tables_loaded) {
         LoadTables();
         tables_loaded = true;
@@ -148,7 +148,7 @@ void BcSchemaEntry::Scan(CatalogType type, const std::function<void(CatalogEntry
     if (type != CatalogType::TABLE_ENTRY) {
         return;
     }
-    std::lock_guard<std::mutex> lock(tables_mutex);
+    const auto lock = LockInQuery(tables_mutex);
     if (!tables_loaded) {
         LoadTables();
         tables_loaded = true;
@@ -161,7 +161,7 @@ void BcSchemaEntry::Scan(CatalogType type, const std::function<void(CatalogEntry
 void BcSchemaEntry::GetTableInfo(const std::string &table_name,
                                   duckdb::ColumnList &columns,
                                   std::vector<duckdb::unique_ptr<duckdb::Constraint>> &constraints) {
-    std::lock_guard<std::mutex> lock(tables_mutex);
+    const auto lock = LockInQuery(tables_mutex);
     if (!tables_loaded) {
         LoadTables();
         tables_loaded = true;

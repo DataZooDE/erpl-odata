@@ -282,7 +282,7 @@ void ExcelSchemaEntry::Scan(duckdb::ClientContext &context, duckdb::CatalogType 
                              const std::function<void(duckdb::CatalogEntry &)> &callback) {
 	QueryScope query(context);
 	if (type == duckdb::CatalogType::TABLE_ENTRY) {
-		std::lock_guard<std::mutex> lock(tables_mutex_);
+		const auto lock = LockInQuery(tables_mutex_);
 		if (!tables_loaded_) {
 			LoadTables();
 			tables_loaded_ = true;
@@ -295,7 +295,7 @@ void ExcelSchemaEntry::Scan(duckdb::ClientContext &context, duckdb::CatalogType 
 
 void ExcelSchemaEntry::Scan(duckdb::CatalogType type, const std::function<void(duckdb::CatalogEntry &)> &callback) {
 	if (type == duckdb::CatalogType::TABLE_ENTRY) {
-		std::lock_guard<std::mutex> lock(tables_mutex_);
+		const auto lock = LockInQuery(tables_mutex_);
 		if (!tables_loaded_) {
 			LoadTables();
 			tables_loaded_ = true;
@@ -314,7 +314,7 @@ duckdb::optional_ptr<duckdb::CatalogEntry> ExcelSchemaEntry::LookupEntry(duckdb:
                                                                            const duckdb::EntryLookupInfo &lookup_info) {
 	QueryScope query(transaction);
 	if (lookup_info.GetCatalogType() == duckdb::CatalogType::TABLE_ENTRY) {
-		std::lock_guard<std::mutex> lock(tables_mutex_);
+		const auto lock = LockInQuery(tables_mutex_);
 		if (!tables_loaded_) {
 			LoadTables();
 			tables_loaded_ = true;

@@ -443,7 +443,7 @@ void SharePointSchemaEntry::Alter(duckdb::CatalogTransaction transaction, duckdb
 void SharePointSchemaEntry::Scan(duckdb::ClientContext &context, duckdb::CatalogType type, const std::function<void(duckdb::CatalogEntry &)> &callback) {
 	QueryScope query(context);
 	if (type == duckdb::CatalogType::TABLE_ENTRY) {
-		std::lock_guard<std::mutex> lock(tables_mutex);
+		const auto lock = LockInQuery(tables_mutex);
 		if (!tables_loaded) {
 			LoadTables();
 			tables_loaded = true;
@@ -456,7 +456,7 @@ void SharePointSchemaEntry::Scan(duckdb::ClientContext &context, duckdb::Catalog
 
 void SharePointSchemaEntry::Scan(duckdb::CatalogType type, const std::function<void(duckdb::CatalogEntry &)> &callback) {
 	if (type == duckdb::CatalogType::TABLE_ENTRY) {
-		std::lock_guard<std::mutex> lock(tables_mutex);
+		const auto lock = LockInQuery(tables_mutex);
 		if (!tables_loaded) {
 			LoadTables();
 			tables_loaded = true;
@@ -474,7 +474,7 @@ void SharePointSchemaEntry::DropEntry(duckdb::ClientContext &context, duckdb::Dr
 duckdb::optional_ptr<duckdb::CatalogEntry> SharePointSchemaEntry::GetEntry(duckdb::CatalogTransaction transaction, duckdb::CatalogType type, const std::string &name) {
 	QueryScope query(transaction);
 	if (type == duckdb::CatalogType::TABLE_ENTRY) {
-		std::lock_guard<std::mutex> lock(tables_mutex);
+		const auto lock = LockInQuery(tables_mutex);
 		if (!tables_loaded) {
 			LoadTables();
 			tables_loaded = true;
@@ -490,7 +490,7 @@ duckdb::optional_ptr<duckdb::CatalogEntry> SharePointSchemaEntry::GetEntry(duckd
 duckdb::optional_ptr<duckdb::CatalogEntry> SharePointSchemaEntry::LookupEntry(duckdb::CatalogTransaction transaction, const duckdb::EntryLookupInfo &lookup_info) {
 	QueryScope query(transaction);
 	if (lookup_info.GetCatalogType() == duckdb::CatalogType::TABLE_ENTRY) {
-		std::lock_guard<std::mutex> lock(tables_mutex);
+		const auto lock = LockInQuery(tables_mutex);
 		if (!tables_loaded) {
 			LoadTables();
 			tables_loaded = true;

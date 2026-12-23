@@ -420,6 +420,16 @@ void SleepInQuery(std::chrono::milliseconds time)
     }
 }
 
+std::unique_lock<std::mutex> LockInQuery(std::mutex &mutex)
+{
+    std::unique_lock<std::mutex> lock(mutex, std::try_to_lock);
+    while (!lock.owns_lock()) {
+        SleepInQuery(std::chrono::milliseconds(2));
+        lock.try_lock();
+    }
+    return lock;
+}
+
 std::string ReasonOf(const std::exception &e)
 {
     return duckdb::ErrorData(e).RawMessage();

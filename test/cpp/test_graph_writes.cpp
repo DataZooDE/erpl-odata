@@ -164,3 +164,35 @@ TEST_CASE("a DELETE that fails says how many items are gone", "[graph][writes]")
     CHECK(Contains(text, "\n1 row was deleted before that and stays deleted."));
 }
 
+TEST_CASE("a query that waits for another one's catalog ends with Ctrl-C", "[graph][writes][cancel][threads]") {
+    Office office;
+    std::string attach = kAttachList, read = "SELECT * FROM sp.Orders";
+    SECTION("SharePoint") {
+        ServeList(office, 2500);
+        ServeItems(office);
+    }
+    SECTION("Excel") {
+        ServeWorkbook(office, 2500);
+        attach = kAttachWorkbook;
+        read = "SELECT * FROM wb.T";
+        office.server.OnPath(kWorkbook + "/tables/T/rows", CannedResponse::Json(R"({"value":[]})"));
+    }
+    REQUIRE(office.Run(attach) == "ok");
+    office.server.ClearRequests();
+    std::string first, second;
+    std::thread loads([&] { first = office.Run(read); });
+    CHECK(office.server.WaitForRequests());
+    duckdb::Connection other(*office.Con().context->db);
+    std::thread waits([&] {
+        auto result = other.Query(read);
+        second = result->HasError() ? result->GetError() : "ok";
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    const auto pressed = std::chrono::steady_clock::now();
+    other.Interrupt();
+    waits.join();
+    CHECK(std::chrono::steady_clock::now() - pressed < std::chrono::milliseconds(700));
+    CHECK(Contains(second, "Interrupted"));
+    loads.join();
+    CHECK(first == "ok");
+}

@@ -6,6 +6,7 @@
 #include "http_types.hpp"
 
 #include <chrono>
+#include <mutex>
 
 namespace erpl_odata
 {
@@ -128,6 +129,9 @@ std::string DecodeQueryPart(const std::string &text, bool plus_as_space);
 
 // Waits; ends at once with DuckDB's own error when the query is cancelled.
 void SleepInQuery(std::chrono::milliseconds time);
+// The same for a lock that its owner keeps during requests.
+std::unique_lock<std::mutex> LockInQuery(std::mutex &mutex);
+
 // The message of `e`; what() of an exception of DuckDB is JSON.
 std::string ReasonOf(const std::exception &e);
 // `e` ended a write request: may it have had an effect all the same? No if it was not sent, or was refused.
@@ -152,6 +156,7 @@ using erpl_odata::CleanUpScope;
 using erpl_odata::HttpParams;
 using erpl_odata::HttpSender;
 using erpl_odata::InQuery;
+using erpl_odata::LockInQuery;
 using erpl_odata::MayHaveWritten;
 using erpl_odata::QueryScope;
 using erpl_odata::ReasonOf;
