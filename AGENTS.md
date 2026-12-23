@@ -14,7 +14,7 @@ This document guides AI agents in developing the erpl-odata extension using quic
 
 | Component | Responsibility | Key Files |
 |-----------|---------------|-----------|
-| **HTTP Layer** | GET/POST/PUT/PATCH/DELETE with auth, headers, timeouts | `datazoo-oauth2/src/http_client.*` (submodule), `src/web_functions.*` |
+| **HTTP Layer** | GET/POST/PUT/PATCH/DELETE with auth, headers, timeouts | `http_types.*`, `http_send.*`, `web_functions.*`, over the `datazoo-http` submodule |
 | **OData v2/v4** | Universal reader with version detection, pushdown, ATTACH | `odata_client.*`, `odata_read_functions.*`, `odata_storage.*`, `odata_catalog.*` |
 | **SAP Gateway / ODP** | Service discovery (`odata_sap_show`), ODP full + delta reads, subscriptions | `odata_odp_functions.*`, `odp_odata_read_*`, `odp_subscription_*`, `odp_pragma_functions.*` |
 | **SAP Datasphere** | Space/asset discovery, relational and analytical reads | `datasphere_client.*`, `datasphere_catalog.*`, `datasphere_read.*` |
@@ -22,7 +22,7 @@ This document guides AI agents in developing the erpl-odata extension using quic
 | **Microsoft Graph** | Excel, SharePoint lists, Planner, Outlook, Teams, Entra ID; ATTACH and COPY TO for Excel and lists | `graph_*_client.*`, `graph_*_functions.*`, `graph_excel_storage.*`, `graph_sharepoint_storage.*`, `graph_*_copy.*` |
 | **Dynamics 365** | Business Central (incl. ATTACH) and Dataverse readers | `business_central_*`, `dataverse_*` |
 | **Delta Sharing** | Databricks/SAP Delta Share protocol | `delta_share_client.*`, `delta_share_catalog.*`, `delta_share_scan.*` |
-| **OAuth2 Auth** | Token flows, callback server, secret management | `datazoo-oauth2/src/oauth2_*` (submodule), `*_secret.cpp`, `secret_functions.*` |
+| **OAuth2 Auth** | Token flows, callback server, secret management | `oauth_tokens.*`, over the `datazoo-http` submodule, `*_secret.cpp`, `secret_functions.*` |
 | **Claude Code plugin** | User-facing skills, one per usage scenario | `plugins/erpl-odata/skills/*/SKILL.md`, `.claude-plugin/marketplace.json` |
 
 When you change the SQL surface (a function, named parameter, secret type, setting or
@@ -150,13 +150,14 @@ src/
     datasphere_client.hpp
     sac_client.hpp
     ...
-  http_client.cpp              # HTTP layer
+  http_types.cpp               # URLs, requests, answers as values
+  http_send.cpp                # HTTP layer: the only way to send a request
   web_functions.cpp            # http_get/post/put/delete
   odata_*.cpp                  # OData v2/v4 support
   odp_*.cpp                    # SAP ODP integration
   datasphere_*.cpp             # SAP Datasphere
   sac_*.cpp                    # SAP Analytics Cloud
-  oauth2_*.cpp                 # Authentication
+  oauth_tokens.cpp             # OAuth2 tokens and browser login
   delta_share_*.cpp            # Delta Sharing protocol
 ```
 
@@ -216,9 +217,8 @@ erpl_odata_extension (Entry Point)
     │   └── OdpClient → OdpSubscriptionManager
     │
     └── Authentication Layer
-        ├── OAuth2Flow (authorization_code, client_credentials)
-        ├── SecretFunctions (CREATE SECRET integration)
-        └── OAuth2Server (local callback server)
+        ├── oauth_tokens (authorization_code, client_credentials, refresh_token)
+        └── SecretFunctions (CREATE SECRET integration)
 ```
 
 ### Key Design Patterns

@@ -113,6 +113,9 @@ are read by DuckDB, not by this client.
 | `charset=ISO-8859-15` | read as ISO-8859-1, so `€` becomes `¤` [M] | `€` |
 | `charset=iso-8859-1`, the usual spelling | non-ASCII content arrives empty [M] | converted; charset names ignore case |
 | Token endpoint answers with a redirect | followed; with 307 and 308 the body with the client secret goes to the other site | an error |
+| Datasphere login after its token has ended | the browser opens every time | renewed with the stored refresh token; the browser only if that is refused |
+| Several queries need a Datasphere login at once | each opens a browser, all but one fail because the port is in use | one after the other; a renewed login serves all of them |
+| `token_url` in a Datasphere secret | only for client credentials | also for the code of a browser login and for refresh tokens |
 | Token endpoint error for Datasphere | repeats the raw answer | status and the site's description, without secrets |
 | New refresh token without `expires_in` (Entra) | lost | stored |
 | Prepared `http_get` that was redirected | the next execution asks the redirect's target directly [M] | starts at the given URL each time |
@@ -134,8 +137,11 @@ are read by DuckDB, not by this client.
 | `url_encode := false` with a raw space in the URL | a broken request line is sent | an error that names the reason |
 | Largest answer | no limit | 4 GiB after decoding, which a DuckDB string cannot exceed anyway |
 | Microsoft tokens (client credentials) | a new token for every use | kept in memory until a minute before they end |
-| A token refused with 401 | error | a read asks for one new token and tries again |
-| Login page and printed instructions | with emojis | same steps, library page, no emojis. Listens on `127.0.0.1` and `[::1]` |
+| A client credentials token refused with 401 | error | a read asks for one new token and tries again, unless the secret was changed or dropped since |
+| Order of the entries in the `headers` map of an answer | alphabetical | as the server sent them |
+| `Host` in `headers` after a redirect to another origin | sent along | dropped |
+| `$metadata` answered with 5xx other than 502, 503, 504 | 3 tries | 3 tries; 502, 503 and 504 are no longer multiplied by the tries of the client |
+| Login page and printed instructions | with emojis, on stdout | same steps, library page, no emojis, on stderr. Listens on `127.0.0.1` and `[::1]` |
 | DuckDB's HTTP log | empty | one entry per try, without query values and headers |
 | Trace | also TLS details and hex dumps (`HTTP_TLS`, `HTTP_WIRE`) | these two components end; `HTTP_REQUEST`, `HTTP_RESPONSE`, `HTTP_REQUEST_REPRO` stay |
 
@@ -151,7 +157,7 @@ are read by DuckDB, not by this client.
 - A user's `Authorization` header wins over `auth` and secrets [M]. It becomes the login of the exchange, bound to that origin.
 - `timeout`: milliseconds, separately for connecting and for each wait on the line; default 30 s; 3 tries, so up to 3 times that.
 - Encoded URLs, byte for byte as on 2.0.1 [M]: path `%20 %C3%BC %2C %3B %27`; query space as `+`; pinned with a table of cases.
-- TLS: verification on, `erpl_ca_cert_file` replaces the system's store, `SSL_CERT_FILE`, the search order in `docs/TLS.md`.
+- TLS: verification on, `erpl_ca_cert_file` replaces the system's store, `SSL_CERT_FILE`, then the system's; `/etc/pki/tls/cacert.pem` is no longer searched.
 - Proxies: neither `HTTP_PROXY` nor DuckDB's `http_proxy` has an effect [M] (question 4).
 - Binary answers as `BINARY_CONTENT_BASE64:`; a login in the URL (`http://user:password@host`) is ignored [M].
 

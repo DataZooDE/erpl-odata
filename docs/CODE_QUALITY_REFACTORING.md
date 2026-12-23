@@ -223,10 +223,10 @@ Recommended split:
 This refactor should be staged carefully because the header is broad and can
 create compile/link churn.
 
-### Out of scope: the HTTP client
+### Out of scope: the HTTP transport
 
-The HTTP client (`http_client.cpp`, `timeout_http_client.cpp`) lives in the `datazoo-oauth2`
-submodule and is built on cpp-httplib, so any split belongs in that repository, not here.
+Sockets, TLS, connection pools, retries and the OAuth token store live in the `datazoo-http` submodule. What is specific to this
+extension is in `http_types`, `http_send` and `oauth_tokens`; see `docs/design/datazoo-http-move.md`.
 
 ## Next Proposals
 

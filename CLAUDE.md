@@ -111,13 +111,13 @@ make release    # Full reconfigure + release build
   `ERPL_SAP_PASSWORD` exported in the environment replaces the A4H default password; the
   shell expands it, so make never echoes it. Check it first when the sandbox's DEVELOPER
   password was changed: every live file logs on, and repeated failed logons lock the user.
-- `make test_oauth2` - Build and run **datazoo-oauth2's own Catch2 suite**, which no build of
+- `make test_oauth2` - Build and run **datazoo-http's own Catch2 suite**, which no build of
   this repo used to run. Its cmake target is guarded on the submodule being the *top-level*
   project (`NOT DATAZOO_OAUTH2_HAS_PARENT`), and erpl-odata `add_subdirectory()`s it - so the
-  guard was always false, the suite was never compiled, and the only coverage of
-  `OAuth2CallbackHandler::ValidateState` (the CSRF defence of the authorization_code flow),
-  the PKCE/state token generator and the callback error page's HTML escaping ran nowhere.
-  This target configures the submodule standalone in `build/datazoo-oauth2-tests`, which is
+  guard was always false, the suite was never compiled, and the only coverage of the state
+  check of a browser login (its CSRF defence), the PKCE/state token generator and the
+  callback error page's HTML escaping ran nowhere.
+  This target configures the submodule standalone in `build/datazoo-http-tests`, which is
   the configuration that guard already supports, so nothing in the submodule changes. It
   needs **Catch2 3** on the system and fails loudly if the binary was not produced - a silent
   skip is what hid this for so long. Wired into CI as the `oauth2-unit-tests` job, which is
@@ -1086,11 +1086,18 @@ This project currently targets **DuckDB v1.5.6 and 2.0** (check `.github/workflo
 
 ### Core Module Organization
 
-#### 1. **HTTP Layer** (`datazoo-oauth2/src/http_client.cpp`, `timeout_http_client.cpp`)
-- Owned by the `datazoo-oauth2` submodule, not `src/`; low-level HTTP request/response handling on top of cpp-httplib
-- Character set detection and conversion via charset_converter
-- Timeout management and keep-alive pooling
-- Returns consistent HttpResponse objects with headers, status, content
+#### 1. **HTTP Layer** (`http_types`, `http_send`, `oauth_tokens`, `charset_converter`)
+See `docs/design/datazoo-http-move.md`. There is one way out of the extension: `HttpSender::SendRequest`, or for tokens
+`oauth_tokens.hpp`. Both go over the `datazoo-http` submodule, which owns sockets, TLS, pools, retries and the token store.
+- **http_types.cpp/hpp** - URLs, requests, answers and credentials as values, no sockets
+- **http_send.cpp/hpp** - `HttpSender` (redirects, error texts, trace), `QueryScope`, TLS settings
+- **oauth_tokens.cpp/hpp** - client credentials, refresh and browser login for Microsoft Entra and SAP
+
+**Every callback of DuckDB that can send needs a `QueryScope`.** It gives the request the query that can cancel it, DuckDB's
+HTTP log, and the check of `enable_external_access`. Without one the request is refused. Register a callback as
+`ERPL_CALLBACK(Fn)` or `InQuery<&Fn>`; in catalog entry points, operators and lambdas write `QueryScope query(context);` first.
+Never keep it longer than the callback. `test/cpp/test_external_access.cpp` goes through every registered function: add new ones
+there. In a loop that waits, use `SleepInQuery`, not `std::this_thread::sleep_for`, so that Ctrl-C ends it.
 
 #### 2. **OData Support** (multiple modules)
 - **odata_client.cpp/hpp** - Base OData client with version detection (V2 vs V4)
@@ -1127,7 +1134,7 @@ This project currently targets **DuckDB v1.5.6 and 2.0** (check `.github/workflo
 
 #### 6. **Authentication & Secrets**
 - **secret_functions.cpp/hpp** - DuckDB secret integration (CREATE SECRET)
-- **datazoo-oauth2/** (submodule) - OAuth2 authorization_code and client_credentials flows, the local redirect/callback server, browser launching, callback handling and token structures (`oauth2_flow_v2`, `oauth2_server`, `oauth2_browser`, `oauth2_callback_handler`, `oauth2_types`). Its own tests run with `make test_oauth2`.
+- **oauth_tokens.cpp/hpp** - every token request and the browser login, over `datazoo::oauth2` of the **datazoo-http/** submodule. Its own tests run with `make test_oauth2`.
 
 #### 7. **HTTP Functions** (`web_functions.cpp/hpp`)
 - Implements `http_get()`, `http_head()`, `http_post()`, `http_put()`, `http_patch()`, `http_delete()`
