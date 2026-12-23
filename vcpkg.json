@@ -2,6 +2,7 @@
   "dependencies": [
     "openssl",
     "tinyxml2",
-    "cpptrace"
+    "cpptrace",
+    "zlib"
   ]
 }

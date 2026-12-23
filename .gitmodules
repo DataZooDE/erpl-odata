@@ -12,9 +12,9 @@
 [submodule "datazoo-banner"]
 	path = datazoo-banner
 	url = https://github.com/DataZooDE/duckdb-extension-banner.git
-[submodule "datazoo-oauth2"]
+[submodule "datazoo-http"]
 	path = datazoo-http
-	url = https://github.com/DataZooDE/datazoo-oauth2.git
+	url = https://github.com/DataZooDE/datazoo-http.git
 [submodule "duckdb-compat"]
 	path = duckdb-compat
 	url = https://github.com/DataZooDE/duckdb-compat.git

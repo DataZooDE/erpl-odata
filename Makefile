@@ -186,7 +186,7 @@ validate_plugin:
 	claude plugin validate .
 	claude plugin validate plugins/erpl-odata
 
-# Build and run datazoo-oauth2's own Catch2 suite.
+# Build and run the Catch2 suites of the datazoo-http submodule.
 #
 # That target is guarded on the submodule being the TOP-LEVEL cmake project, and erpl-odata
 # add_subdirectory()s it - so the guard is false in every build this repo makes, and the
@@ -198,13 +198,13 @@ validate_plugin:
 # standalone is the configuration the guard already supports, so nothing in the submodule
 # has to change. It needs Catch2 3 on the system; the target says so rather than silently
 # doing nothing, which is how this went unnoticed in the first place. See GitHub #245.
-OAUTH2_BUILD_DIR?=build/datazoo-oauth2-tests
+OAUTH2_BUILD_DIR?=build/datazoo-http-tests
 
 test_oauth2:
-	@cmake -S datazoo-oauth2 -B ${OAUTH2_BUILD_DIR} > /dev/null || 		(echo "ERROR: could not configure datazoo-oauth2 standalone (is Catch2 3 installed?)"; exit 1)
+	@cmake -S datazoo-http -B ${OAUTH2_BUILD_DIR} > /dev/null || 		(echo "ERROR: could not configure datazoo-http standalone (is Catch2 3 installed?)"; exit 1)
 	@cmake --build ${OAUTH2_BUILD_DIR} --parallel 4
 	@test -x ${OAUTH2_BUILD_DIR}/test/datazoo_oauth2_unit_tests || 		(echo "ERROR: datazoo_oauth2_unit_tests was not built. Catch2 3 was probably not found, which is exactly the silent skip this target exists to prevent."; exit 1)
-	${OAUTH2_BUILD_DIR}/test/datazoo_oauth2_unit_tests
+	ctest --test-dir ${OAUTH2_BUILD_DIR} --output-on-failure
 
 # Run the statically linked C++ harness with an isolated writable HOME. DuckDB
 # 1.x needs httpfs installed there for a few tests; the target does that once.

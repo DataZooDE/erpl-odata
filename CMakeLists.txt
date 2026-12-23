@@ -82,10 +82,8 @@ include_directories(${CMAKE_CURRENT_SOURCE_DIR}/datazoo-banner/include)
 target_link_libraries(posthog_telemetry PRIVATE OpenSSL::SSL OpenSSL::Crypto)
 
 # ---------------------------------------------------------------------------
-# datazoo-oauth2 -- the shared OAuth2 stack. Extracted FROM this repo, and now
-# consumed back from it (REQ-A-01/A-02; design in duckdb-gdrive's docs/hld.md
-# section 5.4). The copies that used to live in src/ are deleted; this is the
-# single implementation both erpl-odata and duckdb-gdrive build against.
+# datazoo-http (before: datazoo-oauth2) -- the HTTP client and the OAuth2 logins
+# that our extensions share. See docs/design/datazoo-http-move.md.
 #
 # Pinned by commit, not tracked by branch: each consumer pins its own, so
 # neither is forced to upgrade on the other's schedule (R-9).
@@ -97,7 +95,7 @@ target_link_libraries(posthog_telemetry PRIVATE OpenSSL::SSL OpenSSL::Crypto)
 # ---------------------------------------------------------------------------
 # duckdb-compat: one source tree for DuckDB 1.5.6 and 2.0. Header-only
 # API-shape shims (DataZooDE/duckdb-compat); no `#if` on DuckDB versions at
-# call sites. Must come before datazoo-oauth2, which takes its include path.
+# call sites. Must come before datazoo-http, which takes its include path.
 # Include path only -- DuckDB export()s extension targets, so linking the
 # duckdb_compat target would break CMake's generate step.
 # Guarded: when several extensions are linked into one binary (erpl-gateway), the first
@@ -107,7 +105,9 @@ if(NOT TARGET duckdb_compat)
 endif()
 include_directories(duckdb-compat/include)
 
-add_subdirectory(datazoo-oauth2)
+# Its transport needs zlib and brings its own httplib where DuckDB's is older.
+set(DATAZOO_HTTP_TRANSPORT ON CACHE BOOL "" FORCE)
+add_subdirectory(datazoo-http)
 target_compile_definitions(datazoo_oauth2 PUBLIC DATAZOO_OAUTH2_USE_HOST_TRACING)
 target_include_directories(datazoo_oauth2 PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/include>)
 
@@ -196,8 +196,8 @@ set(EXTENSION_SOURCES
 build_static_extension(${TARGET_NAME} ${EXTENSION_SOURCES})
 build_loadable_extension(${TARGET_NAME} " " ${EXTENSION_SOURCES})
 
-target_link_libraries(${EXTENSION_NAME} OpenSSL::SSL OpenSSL::Crypto tinyxml2::tinyxml2 cpptrace::cpptrace posthog_telemetry datazoo_oauth2)
-target_link_libraries(${LOADABLE_EXTENSION_NAME} OpenSSL::SSL OpenSSL::Crypto tinyxml2::tinyxml2 cpptrace::cpptrace posthog_telemetry datazoo_oauth2)
+target_link_libraries(${EXTENSION_NAME} OpenSSL::SSL OpenSSL::Crypto tinyxml2::tinyxml2 cpptrace::cpptrace posthog_telemetry datazoo_http_duckdb datazoo_http_transport datazoo_oauth2)
+target_link_libraries(${LOADABLE_EXTENSION_NAME} OpenSSL::SSL OpenSSL::Crypto tinyxml2::tinyxml2 cpptrace::cpptrace posthog_telemetry datazoo_http_duckdb datazoo_http_transport datazoo_oauth2)
 
 # Enable C++17
 target_compile_features(${EXTENSION_NAME} PRIVATE cxx_std_17)
