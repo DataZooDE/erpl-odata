@@ -1,0 +1,218 @@
+# Moving erpl-odata to datazoo-http
+
+Status: design, for review. No code has moved yet.
+
+`datazoo-http` is the renamed `datazoo-oauth2`. This repository uses its old client (`erpl_web::HttpClient` and the old
+OAuth classes). This document says what depends on that client, what replaces it, and what a user will notice.
+
+**Why now.** When a server drops a TLS connection while a large request is being sent, OpenSSL raises SIGPIPE and the whole
+DuckDB process ends (`http_post` with a 3 MB body: 11 of 12 runs with release v2026.11.25). The new transport sends on a thread
+that blocks signals, so the same event is an ordinary error.
+
+**How facts are marked.** [M] was measured on 2.0.1 with a release build against a plain-HTTP server on the loopback interface.
+Everything else was read in the code. Nothing here was measured on DuckDB 1.5.6, over TLS, or against a real service.
+
+## 1. The parts afterwards
+
+```text
+ OData, ODP, Datasphere, SAC, Graph, Business Central,      http_* functions
+ Dataverse, Delta Sharing                                          |
+        |                                                          |
+        +-------------------  product layer  ---------------------+
+        |  HttpUrl, HttpRequest, HttpResponse, HttpAuthParams      |
+        |  Send(): redirects, error texts, charset, trace          |
+        |  Tokens: providers, secrets, error texts                 |
+        +----------------------------------------------------------+
+                                   |
+        datazoo::http  (Exchange, Governor, pool, transport)
+        datazoo::oauth2 (grants, token store, loopback listener)
+```
+
+One product layer, no second HTTP client: `Send()` has no socket, pool, retry loop or timer of its own.
+
+| New file | Contents |
+|---|---|
+| `src/http_types.cpp` | `HttpUrl`, `HttpMethod`, `HttpRequest`, `HttpResponse`, `HttpAuthParams`: values only, no httplib |
+| `src/http_send.cpp` | `HttpSender` (time-out, `url_encode`, "is a read") with `Send()`, and the process-wide pool, governors and transports |
+| `src/oauth_tokens.cpp` | the providers (Microsoft Entra, SAP BTP), the token store, the browser login, today's error texts |
+| `src/charset_converter.cpp` | moved from the library |
+
+**What becomes of the old classes**
+
+| Old class | Afterwards |
+|---|---|
+| `HttpUrl`, `HttpRequest`, `HttpResponse`, `HttpAuthParams` | move here: they are product code (OData headers, DuckDB row, secret types). Their httplib parts go |
+| `HttpClient`, `HttpParams` | replaced by `HttpSender`, which about 30 files hold where they hold `HttpClient` today |
+| `CharsetConverter` | moves here |
+| `HttpCache`, `CachingHttpClient` | deleted: no production code uses them, only tests |
+| `TimeoutHttpClient` | deleted: a deadline of the exchange replaces it |
+| `HttpTlsPolicy` | the two settings move here and become part of the transport's configuration |
+| `OAuth2FlowV2`, `OAuth2Server`, `OAuth2Config`, `OAuth2Tokens`, `OAuth2Utils` | deleted: `StartLogin`, `LoopbackListener`, `ExchangeCode` and the grants replace them. The SAP rules for client ids and URLs move here |
+| `SacHttpPool` | deleted: an unsynchronised static client without a purpose |
+| `OAuth2Browser` | stays in the library and is still used |
+
+**Names.** The moved types get a namespace of their own (`erpl_odata`), with `using` declarations in `erpl_web`. The library still
+has `erpl_web::HttpUrl` for other consumers. If both ended up in one binary, two different classes of one name would be undefined
+behaviour, and this repository supports being linked together with other extensions.
+
+**The query.** Cancelling, `enable_external_access` and DuckDB's HTTP log need the `ClientContext` of the running query. An
+attached catalog outlives the query that created its client, so a context stored in the client would be the wrong one. Requests
+always run on the thread of the query. Therefore every table function and catalog entry point opens a `QueryScope(context)`, and
+`Send()` reads it. `Send()` without a scope is refused, so a forgotten entry point fails in the tests instead of skipping the
+access check. A test sends through every registered function to prove that none is missing.
+
+**Library changes** (branch `feat/for-odata`, each with tests)
+
+1. A CMake option that leaves the old client out of `datazoo_oauth2`. Today a consumer always compiles it.
+2. Response header names as the server sent them. The transport lower-cases them, which would break
+   `headers['Content-Type']` in SQL. Optional, so that other consumers see no change.
+3. Basic client authentication without percent-encoding (section 4).
+4. Only if question 3 is answered so: a `Host` header set by the caller.
+
+**Build.** `DATAZOO_HTTP_TRANSPORT=ON`, `zlib` in `vcpkg.json`, submodule path and URL `datazoo-http` instead of
+`datazoo-oauth2` (also in CMake, Makefile, CI and docs). CI can only fetch the submodule once its commit is on GitHub.
+The transport brings its own httplib 0.53.1 in its own namespace where DuckDB's is older, so 1.5.6 behaves like 2.0.1.
+
+## 2. Every place that sends a request
+
+"Verbatim" sends the URL as it was composed; "encoded" is `url_encode=true`, where httplib encodes the path and rebuilds the query.
+All reads are repeated, all writes only if the server cannot have acted (section 3).
+
+| Place | Requests | Today | Afterwards |
+|---|---|---|---|
+| `web_functions.cpp`: `http_get`, `http_head` | GET, HEAD | encoded unless `url_encode := false`; `timeout`, `headers`, `accept`, `auth` | read |
+| `web_functions.cpp`: `http_post`, `http_put`, `http_patch`, `http_delete` | with body | encoded; sent once per bind | write |
+| `odata_client.cpp`: pages, service document | GET | verbatim; version headers, `Prefer: odata.maxpagesize`; credentials only for the service's origin | read |
+| `odata_client.cpp`: `$metadata` | GET | verbatim or encoded, by caller; `Connection: close`; own loop of 3 tries around the client's 3; a 404 tries the parent path | read; one loop for transport errors, 429, 502, 503, 504; the outer loop only for other 5xx; no `Connection: close` |
+| `odata_client.cpp`: `ProbeUrl`; `odata_read_bind_data.cpp`: first page | GET | verbatim | read |
+| `odata_attach_functions.cpp`, `odata_catalog.cpp` | GET | encoded | read, still encoded |
+| `odp_request_orchestrator`, `odp_http_request_factory`, `odata_odp_functions.cpp` | GET with `Prefer: odata.track-changes`, delta links, 202 polling | verbatim; own 202 loop with `Retry-After` and same-origin `Location` | read; the 202 loop stays, its wait can be cancelled (question 5) |
+| `datasphere_client.cpp`, `datasphere_read.cpp`, `datasphere_catalog.cpp` (8 direct requests) | GET | mostly encoded, metadata verbatim | read, encoding per place as today |
+| `sac_client.cpp`, `sac_catalog.cpp`, `sac_read_functions.cpp` | GET | encoded | read |
+| `graph_client.cpp` for Excel, SharePoint, Outlook, Planner, Entra, Teams | GET, POST, PATCH, DELETE | verbatim; server-supplied links checked for origin | GET read, others write |
+| `graph_excel_client.cpp`: session polling | GET | sleeps between polls | the wait can be cancelled |
+| `business_central_client`, `_functions`, `_catalog` | GET through the OData client | verbatim, the catalog encoded | read |
+| `dataverse_client` | GET through the OData client | verbatim | read |
+| `delta_share_client.cpp` | GET lists and metadata, POST `query` and `changes` | encoded; 30 s time-out; `Content-Type` given twice | read, also the two POSTs, which only ask; header once |
+
+OData itself is read-only here: there is no OData write to test. The writes are `http_*` and Graph. Parquet files of Delta Sharing
+are read by DuckDB, not by this client.
+
+## 3. What a user notices
+
+**Bugs and security problems that end with the move**
+
+| Subject | Before | After |
+|---|---|---|
+| Server drops a TLS connection during an upload | the DuckDB process ends | `Failed to write connection error for HTTP POST to '...'` |
+| POST, PUT, PATCH, DELETE after a time-out, broken connection, 408, 418, 503 or 504 | sent up to 3 times: possible duplicates [M: broken connection and each status, with POST] | sent once. Repeated only after 429 or if it never left |
+| Authorization code | the same: a code works once, so the repeat hides the real error | sent again only if the site cannot have seen it |
+| `headers := MAP{'Authorization': ...}` with trace level DEBUG | the token is in the trace [M] | `Bearer ***`; other headers by the known list of names |
+| `SET enable_external_access = false` | `http_get(..., auth := ...)` still sends [M] | permission error, for every function (question 1) |
+| gzip answers | "Unsupported Content-Encoding error" after 3 requests [M] | requested and decoded |
+| `charset=ISO-8859-15` | read as ISO-8859-1, so `€` becomes `¤` [M] | `€` |
+| `charset=iso-8859-1`, the usual spelling | non-ASCII content arrives empty [M] | converted; charset names ignore case |
+| Token endpoint answers with a redirect | followed; with 307 and 308 the body with the client secret goes to the other site | an error |
+| Token endpoint error for Datasphere | repeats the raw answer | status and the site's description, without secrets |
+| New refresh token without `expires_in` (Entra) | lost | stored |
+| Prepared `http_get` that was redirected | the next execution asks the redirect's target directly [M] | starts at the given URL each time |
+
+**Different, on purpose**
+
+| Subject | Before | After |
+|---|---|---|
+| Reads after 502 | returned at once [M: with POST] | up to 3 tries, then returned as before |
+| 408, 418 | 3 tries, then an error [M] | 1 try, the same error (question 2) |
+| `Retry-After` | ignored: 3 tries within 0.1 s [M] | waited for, up to 60 s each time. A 429 or 503 also pauses other requests to the same site |
+| Pauses between tries | 0, then 100 ms [M] | 100 ms, then 200 ms |
+| Connections | a new one for each request and redirect [M] | reused for reads |
+| Ctrl-C | waits for the request | ends a read at once; a write that has left is waited for |
+| Delta Sharing time-out (30 s) | reported only after the request has ended by itself | reported after 30 s |
+| `User-Agent` | `cpp-httplib/0.53.1` [M] | `erpl-odata/<version>`, unless given in `headers` |
+| `Accept-Encoding` | sent empty [M] | `gzip`, unless given in `headers`. A decoded answer shows no `Content-Encoding` and `Content-Length` in `headers` |
+| Encoded queries on DuckDB 1.5.6 | httplib 0.27 rebuilds the query by other rules than 0.53.1 | both lines send what 2.0.1 sends today |
+| `url_encode := false` with a raw space in the URL | a broken request line is sent | an error that names the reason |
+| Largest answer | no limit | 4 GiB after decoding, which a DuckDB string cannot exceed anyway |
+| Microsoft tokens (client credentials) | a new token for every use | kept in memory until a minute before they end |
+| A token refused with 401 | error | a read asks for one new token and tries again |
+| Login page and printed instructions | with emojis | same steps, library page, no emojis. Listens on `127.0.0.1` and `[::1]` |
+| DuckDB's HTTP log | empty | one entry per try, without query values and headers |
+| Trace | also TLS details and hex dumps (`HTTP_TLS`, `HTTP_WIRE`) | these two components end; `HTTP_REQUEST`, `HTTP_RESPONSE`, `HTTP_REQUEST_REPRO` stay |
+
+**Stays, and is pinned by tests before anything moves**
+
+- Error texts: `<reason> error for HTTP <method> to '<url>'` (IO Error) and `Request returned HTTP <n> for HTTP <method> to '<url>'`
+  (HTTP Error, for 408, 418, 429, 503, 504). Other statuses are rows [M]. Our own code reads these texts
+  (`odata_error_mapping.cpp`, `business_central_errors`).
+- Redirects: 301, 302, 303, 307, 308, at most 10; 301 to 303 turn a write into a GET without body [M: 302]; relative `Location`;
+  a target with spaces or control characters is refused. On another origin (scheme, host or port) `Authorization`, cookies, API
+  key and CSRF headers are dropped. A secret in a header with another name still travels, as today.
+- `url` is the final URL [M]; of repeated headers the first counts [M]; header names keep the server's spelling [M].
+- A user's `Authorization` header wins over `auth` and secrets [M]. It becomes the login of the exchange, bound to that origin.
+- `timeout`: milliseconds, separately for connecting and for each wait on the line; default 30 s; 3 tries, so up to 3 times that.
+- Encoded URLs, byte for byte as on 2.0.1 [M]: path `%20 %C3%BC %2C %3B %27`; query space as `+`; pinned with a table of cases.
+- TLS: verification on, `erpl_ca_cert_file` replaces the system's store, `SSL_CERT_FILE`, the search order in `docs/TLS.md`.
+- Proxies: neither `HTTP_PROXY` nor DuckDB's `http_proxy` has an effect [M] (question 4).
+- Binary answers as `BINARY_CONTENT_BASE64:`; a login in the URL (`http://user:password@host`) is ignored [M].
+
+**Requests at the same time.** The governor allows one request per site unless a scan announces more. Today there is no limit, so
+each site's governor gets a high ceiling once, and only a throttling site lowers it.
+
+## 4. Every place that gets a token
+
+| Login | Today | Afterwards |
+|---|---|---|
+| Entra client credentials (Graph, Business Central, Dataverse) | POST per use | `ClientCredentialsGrant`, token store |
+| Entra refresh token (delegated) | POST, stored in the secret at once | `RefreshGrant`, stored in the secret as today. Entra accepts an old refresh token again, so a refresh may be repeated |
+| Graph browser login at `CREATE SECRET` | `OAuth2FlowV2`, `http://localhost:8080/callback` | `LoopbackListener` and `ExchangeCode` |
+| Datasphere client credentials | POST with Basic, `token_url` checked against foreign hosts, token stored in the secret | `ClientCredentialsGrant`; check and storage stay |
+| Datasphere browser login | `OAuth2FlowV2`, port 65000; the stored refresh token is never used, a new login opens every time | listener and exchange; question 6 for the refresh token |
+| SAC, `http_basic`, `http_bearer`, Delta Sharing profile | a given token or password | a fixed login, bound to the origin |
+
+- **Basic authentication for SAP.** The library percent-encodes the client id and secret, as RFC 6749 says. Today they go out raw. SAP
+  client ids contain `!` and `|`, so the bytes would change, and I expect SAP's login service to refuse that. Hence library change 3.
+  Tests pin today's bytes.
+- **Error texts** such as `Microsoft Entra token endpoint returned HTTP 401: ...` stay. The library's error has no status, so the
+  product takes it from the exchange's observer.
+- **Redirect URIs.** `http://localhost` without a port means port 65000 or 8080 today. The library reads it as port 80, so the
+  product fills in the port first.
+- **Which login a token belongs to** is a hash of tenant, client id, client secret, scope and, for a user's login, an id of the login.
+  A changed secret therefore never finds an old token.
+
+## 5. Order of work
+
+1. **Pin.** Tests on the old code for section 3 "stays", with local servers. They run against a loadable extension, so the same tests
+   judge old and new.
+2. **Crash tests, red on the old code** over TLS with a local server: `http_post`, `http_put`, `http_patch`, a token request, Delta
+   Sharing, a Graph write (through the existing test seam). Each table row under "bugs" gets a red test as well.
+3. **Library** changes on `feat/for-odata`; submodule, CMake, zlib.
+4. **Types and charsets** move, nothing else changes.
+5. **`Send()`** replaces `HttpClient` everywhere; then `QueryScope`, access check and log.
+6. **Tokens** move, one login after the other.
+7. **Delete** the old classes and their tests, switch the old sources off, and check with `nm` that no old symbol is left.
+8. **Prove**: all suites on 2.0.1 and 1.5.6, sanitizers, and time and memory of a large paged read with `test/perf/odata_page_*.py`,
+   old against new.
+
+**Risks**
+
+- The transport starts a thread per request. Its cost for many small pages is measured in step 8.
+- A connection that the server closed while it was idle. The library repeats reads and never uses such a connection for writes.
+- Windows and macOS are only built by CI, which does not run here.
+- The telemetry library has an httplib client of its own and also writes over TLS. It is not part of this move and could still raise
+  SIGPIPE.
+
+## 6. Open questions
+
+1. **`enable_external_access = false`:** refuse all requests of this extension? Recommended: yes. DuckDB users expect it. It breaks
+   setups that rely on the gap.
+2. **408 and 418:** stop repeating them? Recommended: yes. 418 means nothing here; a 408 is rare. The alternative is a library option.
+3. **A user's `Host`, `Connection`, `Content-Length` headers in `http_*`:** the library refuses them. Recommended: keep `Host` working
+   [M: works today] through a small library change, ignore `Connection` and `Content-Length`, which the transport decides.
+4. **Proxies:** leave them without effect? Recommended: yes, and add them later as a feature. Using `HTTPS_PROXY` now would silently
+   reroute existing setups.
+5. **ODP initial load:** it may be repeated after a time-out, as today. A repeat could open a second subscription in SAP; without it, a
+   slow first package fails at once. Recommended: keep. I cannot test it without an SAP system.
+6. **Datasphere refresh token:** use it before opening the browser again? Recommended: yes. The README promises it. If the site refuses
+   it, the browser opens as today.
+7. **Tests that use public servers:** up to 19 test files use `httpbin.org`, `services.odata.org` and other public sites. Recommended: point the
+   transport tests at the local server, leave the rest, and do not run those locally in step 8.
