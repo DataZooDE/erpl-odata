@@ -125,6 +125,8 @@ private:
 // The path encoded, the query decoded and encoded again: what `url_encode` means. Byte for byte what DuckDB's httplib 0.53.1 did.
 std::string EncodeTarget(const std::string &path_and_query);
 std::string EncodeQueryPart(const std::string &text, bool space_as_plus);
+// One part between two slashes of a path: also what would end it.
+std::string EncodePathPart(const std::string &text);
 std::string DecodeQueryPart(const std::string &text, bool plus_as_space);
 
 // Waits; ends at once with DuckDB's own error when the query is cancelled.

@@ -590,6 +590,20 @@ std::string EncodeQueryPart(const std::string &text, bool space_as_plus)
     return out;
 }
 
+std::string EncodePathPart(const std::string &text)
+{
+    std::string out;
+    for (const char c : text) {
+        if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c != '\0' && std::string("-._~!$'()*,;:@").find(c) != std::string::npos)) {
+            out += c;
+        } else {
+            AppendPercent(out, c);
+        }
+    }
+    return out;
+}
+
 std::string DecodeQueryPart(const std::string &text, bool plus_as_space)
 {
     std::string out;

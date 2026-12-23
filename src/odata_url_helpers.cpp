@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cctype>
 #include "odata_url_helpers.hpp"
+#include "http_send.hpp"
 #include "odata_text_scanning.hpp"
 #include "yyjson.hpp"
 #include <sstream>
@@ -353,11 +354,9 @@ HttpUrl InputParametersFormatter::addParams(const HttpUrl &url,
         const auto &value = kv.second;
         if (!first) params_string += ",";
         first = false;
-        if (IsUnquotedParameterLiteral(value)) {
-            params_string += key + "=" + value;
-        } else {
-            params_string += key + "='" + EscapeSingleQuotes(value) + "'";
-        }
+        // Encoded here, as only here is known what a value is: a slash or an ampersand of it would else end the segment.
+        params_string += erpl_odata::EncodePathPart(key) + "=";
+        params_string += IsUnquotedParameterLiteral(value) ? value : "'" + erpl_odata::EncodePathPart(EscapeSingleQuotes(value)) + "'";
     }
     params_string += ")";
 
@@ -368,12 +367,10 @@ HttpUrl InputParametersFormatter::addParams(const HttpUrl &url,
         new_path += params_string + "/Set";
     }
 
-    std::string params_without_set = params_string;
-    if (params_without_set.length() >= 4 && params_without_set.substr(params_without_set.length() - 4) == "/Set") {
-        params_without_set = params_without_set.substr(0, params_without_set.length() - 4);
-    }
-    if (current_path.find(params_without_set) != std::string::npos) {
-        return url; // avoid duplicates
+    // The service's link to the next page has them already, perhaps encoded in another way.
+    const auto decoded = [](const std::string &text) { return erpl_odata::DecodeQueryPart(text, false); };
+    if (decoded(current_path).find(decoded(params_string)) != std::string::npos) {
+        return url;
     }
     modified_url.Path(new_path);
     return modified_url;
