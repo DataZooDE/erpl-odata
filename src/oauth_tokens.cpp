@@ -48,6 +48,7 @@ std::string LoginOf(const TokenSite &site, const std::string &refresh_token)
     parts.site = site.provider.token_url;
     parts.client_id = site.client.id;
     parts.login = refresh_token;
+    parts.scope = CredentialsIdentity(site); // the client secret counts too
     return oauth2::LoginIdentity(parts);
 }
 

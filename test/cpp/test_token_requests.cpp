@@ -391,7 +391,7 @@ TEST_CASE("a token that Graph refuses is replaced once", "[tokens][microsoft_ent
     db.Run("CREATE SECRET g (TYPE microsoft_graph, PROVIDER client_credentials, tenant_id 'tenant-2', client_id 'id-1', client_secret 's')");
     auto result = db.Con().Query("SELECT count(*)::INTEGER FROM graph_users(secret := 'g')");
     GraphClient::SetLoopbackBaseUrlForTest("");
-    INFO(result->GetError());
+    INFO((result->HasError() ? result->GetError() : std::string()));
     REQUIRE_FALSE(result->HasError());
     CHECK(result->Fetch()->GetValue(0, 0).ToString() == "1");
     CHECK(server.RequestsFor("/tenant-2/oauth2/v2.0/token").size() == 2);
@@ -411,6 +411,19 @@ TEST_CASE("a Datasphere login is renewed with its refresh token", "[tokens][data
     CHECK(db.Kept("d", "scope") == "read");
     CHECK(db.Datasphere("d") == "at-2");
     CHECK(server.RequestCount() == 1);
+}
+
+TEST_CASE("a renewed Datasphere login is not given to another client secret", "[tokens][datasphere]") {
+    ODataTestServer server;
+    server.OnPathSequence("/token", {CannedResponse::Json(R"({"access_token":"at-2","refresh_token":"rt-2","expires_in":3600})"),
+                                     CannedResponse::Json(R"({"access_token":"at-9","refresh_token":"rt-9","expires_in":3600})")});
+    const std::string login = "grant_type=authorization_code\nscope=read\nrefresh_token=rt-1\n";
+    Database first, second;
+    first.DatasphereSecret("d", server.Url("/token"), login);
+    second.DatasphereSecret("d", server.Url("/token"), login + "client_secret=other\n");
+    CHECK(first.Datasphere("d") == "at-2");
+    CHECK(second.Datasphere("d") == "at-9");
+    CHECK(server.RequestsFor("/token").size() == 2);
 }
 
 TEST_CASE("a Datasphere login is renewed once for everybody who waits", "[tokens][datasphere][threads]") {
