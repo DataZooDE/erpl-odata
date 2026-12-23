@@ -306,6 +306,8 @@ oauth2::TokenAnswer LogInWithBrowser(const TokenSite &site, const std::string &r
 {
     return Checked([&] {
         RequireAccessTo(HttpUrl(site.provider.authorization_url).Host()); // before a browser opens
+        static std::mutex one_browser;
+        const auto lock = LockInQuery(one_browser);
         const auto listen_at = ListenAt(redirect_uri, default_port);
         const auto login = oauth2::StartLogin(site.provider, site.client, redirect_uri);
         std::string code;

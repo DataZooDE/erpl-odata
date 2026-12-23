@@ -8,6 +8,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/common/exception.hpp"
+#include <map>
 #include <mutex>
 #include <fstream>
 #include <chrono>
@@ -228,6 +229,33 @@ std::string SecretText(const duckdb::KeyValueSecret &secret, const char *key) {
 bool UsesClientCredentials(const duckdb::KeyValueSecret &secret) {
     return duckdb::StringUtil::Lower(SecretText(secret, "grant_type")) == "client_credentials";
 }
+// The lock for one login of a user. Who has the same one waits; others do not.
+std::shared_ptr<std::mutex> LoginLock(const std::string &login) {
+    static std::mutex guard;
+    static std::map<std::string, std::weak_ptr<std::mutex>> locks;
+    std::lock_guard<std::mutex> lock(guard);
+    for (auto it = locks.begin(); it != locks.end();) {
+        it = it->second.expired() ? locks.erase(it) : std::next(it);
+    }
+    auto found = locks[login].lock();
+    if (!found) {
+        locks[login] = found = std::make_shared<std::mutex>();
+    }
+    return found;
+}
+
+// A refresh token stands for the login, wherever it is kept; without one, the secret does.
+std::string LoginOf(duckdb::ClientContext &context, const duckdb::KeyValueSecret &secret) {
+    const auto refresh_token = SecretText(secret, "refresh_token");
+    const auto place = refresh_token.empty() ? std::to_string(reinterpret_cast<uintptr_t>(context.db.get())) + "|" + duckdb_compat::Str(secret.GetName())
+                                             : std::string();
+    erpl_odata::oauth2::LoginParts parts;
+    parts.provider = "datasphere";
+    parts.site = SecretText(secret, "token_url") + "|" + SecretText(secret, "tenant_name") + "|" + SecretText(secret, "data_center");
+    parts.client_id = SecretText(secret, "client_id");
+    parts.login = refresh_token + "|" + place;
+    return erpl_odata::oauth2::LoginIdentity(parts);
+}
 } // namespace
 
 // Token management implementation
@@ -238,15 +266,14 @@ std::string DatasphereTokenManager::GetToken(duckdb::ClientContext &context, con
     }
     
     QueryScope query(context);
-    // One login of a user at a time: a refresh token of SAP works once, and two browser windows help nobody. Who waited here finds
-    // the tokens of the first one, in the secret or in RefreshTokens().
-    static std::mutex login_lock;
-    std::unique_lock<std::mutex> one_login(login_lock, std::defer_lock);
+    // Once at a time for a login of a user, as a refresh token of SAP works once. Who waited here finds the tokens of the first one, in
+    // the secret or in RefreshTokens().
+    std::shared_ptr<std::mutex> login_lock;
+    std::unique_lock<std::mutex> one_login;
     duckdb::unique_ptr<duckdb::KeyValueSecret> latest;
     if (!UsesClientCredentials(*kv_secret)) {
-        while (!one_login.try_lock()) {
-            erpl_odata::SleepInQuery(std::chrono::milliseconds(20));
-        }
+        login_lock = LoginLock(LoginOf(context, *kv_secret));
+        one_login = LockInQuery(*login_lock);
         latest = GetDatasphereKeyValueSecret(context, duckdb_compat::Str(kv_secret->GetName()));
         kv_secret = latest.get();
         if (HasValidCachedToken(kv_secret)) {

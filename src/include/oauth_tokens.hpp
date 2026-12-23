@@ -37,6 +37,7 @@ enum class Refreshed { YES, NEEDS_LOGIN };
 Refreshed RefreshTokens(const TokenSite &site, std::string refresh_token, oauth2::TokenAnswer &tokens, std::string &why);
 
 // Opens the browser and waits up to a minute for the user. `default_port`: for a redirect address on localhost that names none.
+// One at a time in this process: two windows help nobody, and they would share the port.
 oauth2::TokenAnswer LogInWithBrowser(const TokenSite &site, const std::string &redirect_uri, int default_port);
 
 } // namespace erpl_odata

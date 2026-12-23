@@ -577,3 +577,22 @@ TEST_CASE("no browser opens without external access or after a failure", "[token
     CHECK(browser.Opened(std::chrono::milliseconds(300)) == "");
 }
 #endif
+
+TEST_CASE("two Datasphere logins do not wait for each other", "[tokens][datasphere][threads]") {
+    ODataTestServer server;
+    server.OnMatch([](const RecordedRequest &r) { return Contains(r.body, "refresh_token=slow"); },
+                   CannedResponse::Json(R"({"access_token":"at-slow","refresh_token":"slow-2","expires_in":3600})").DelayedBy(2500));
+    server.OnPath("/token", CannedResponse::Json(R"({"access_token":"at-quick","refresh_token":"quick-2","expires_in":3600})"));
+    Database first, second;
+    first.DatasphereSecret("d", server.Url("/token"), "grant_type=authorization_code\nrefresh_token=slow\n");
+    second.DatasphereSecret("d", server.Url("/token"), "grant_type=authorization_code\nrefresh_token=quick\n");
+    std::string slow;
+    std::thread query([&] { slow = Failure([&] { throw std::runtime_error(first.Datasphere("d")); }); });
+    CHECK(server.WaitForRequests());
+    const auto start = std::chrono::steady_clock::now();
+    CHECK(second.Datasphere("d") == "at-quick");
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(1500));
+    query.join();
+    CHECK(slow == "at-slow");
+}
+
