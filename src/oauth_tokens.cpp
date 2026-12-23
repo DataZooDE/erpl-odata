@@ -11,6 +11,9 @@
 #include "duckdb/common/printer.hpp"
 #include "yyjson.hpp"
 
+#include <map>
+#include <mutex>
+
 namespace erpl_odata
 {
 
@@ -22,6 +25,53 @@ oauth2::TokenStore &Tokens()
 {
     static auto store = new oauth2::TokenStore(); // never destroyed; a forked child keeps the tokens
     return *store;
+}
+
+// What a refresh token that works once was exchanged for. The secret has it too, but another query sees that only after the
+// transaction of the first one, which can be a long scan.
+struct Successor {
+    oauth2::TokenAnswer tokens;
+    std::chrono::steady_clock::time_point ends;
+};
+std::mutex successors_lock;
+
+std::map<std::string, Successor> &Successors()
+{
+    static auto map = new std::map<std::string, Successor>();
+    return *map;
+}
+
+std::string LoginOf(const TokenSite &site, const std::string &refresh_token)
+{
+    oauth2::LoginParts parts;
+    parts.provider = "refresh_token";
+    parts.site = site.provider.token_url;
+    parts.client_id = site.client.id;
+    parts.login = refresh_token;
+    return oauth2::LoginIdentity(parts);
+}
+
+// The newest successor of `refresh_token`. True if its access token still counts: then it is in `tokens`.
+bool FindSuccessor(const TokenSite &site, std::string &refresh_token, oauth2::TokenAnswer &tokens)
+{
+    std::lock_guard<std::mutex> guard(successors_lock);
+    const auto now = std::chrono::steady_clock::now();
+    for (;;) {
+        const auto found = Successors().find(LoginOf(site, refresh_token));
+        if (found == Successors().end()) {
+            return false;
+        }
+        const auto &next = found->second;
+        if (now < next.ends) {
+            tokens = next.tokens;
+            tokens.expires_in = std::chrono::duration_cast<std::chrono::seconds>(next.ends - now).count();
+            return true;
+        }
+        if (next.tokens.refresh_token == refresh_token) {
+            return false;
+        }
+        refresh_token = next.tokens.refresh_token;
+    }
 }
 
 // A text field of a JSON object. False if `body` is none.
@@ -214,8 +264,13 @@ std::string TokenWithCredentials(const TokenSite &site, const std::string &rejec
     });
 }
 
-Refreshed RefreshTokens(const TokenSite &site, const std::string &refresh_token, oauth2::TokenAnswer &tokens, std::string &why)
+Refreshed RefreshTokens(const TokenSite &site, std::string refresh_token, oauth2::TokenAnswer &tokens, std::string &why)
 {
+    RequireAccessTo(HttpUrl(site.provider.token_url).Host()); // also for a token that is in memory
+    const bool works_once = site.provider.refresh_tokens_rotate;
+    if (works_once && FindSuccessor(site, refresh_token, tokens)) {
+        return Refreshed::YES;
+    }
     return Checked([&] {
         TokenRequest request(site);
         try {
@@ -223,6 +278,10 @@ Refreshed RefreshTokens(const TokenSite &site, const std::string &refresh_token,
             tokens = oauth2::RefreshGrant(request.Access(), site.provider, site.client, Tokens(), CredentialsIdentity(site), nullptr, nullptr)
                          .Fetch(refresh_token, request.Canceller())
                          .tokens;
+            if (works_once) {
+                std::lock_guard<std::mutex> guard(successors_lock);
+                Successors()[LoginOf(site, refresh_token)] = {tokens, std::chrono::steady_clock::now() + std::chrono::seconds(tokens.expires_in)};
+            }
             return Refreshed::YES;
         } catch (const oauth2::LoginError &e) {
             if (e.NeedsLogin() || e.problem == oauth2::LoginProblem::REFUSED) {

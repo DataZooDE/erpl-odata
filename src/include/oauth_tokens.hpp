@@ -31,7 +31,8 @@ std::string CredentialsIdentity(const TokenSite &site);
 
 enum class Refreshed { YES, NEEDS_LOGIN };
 // NEEDS_LOGIN, with the reason in `why`: the endpoint does not take the refresh token. No answer at all is an error.
-Refreshed RefreshTokens(const TokenSite &site, const std::string &refresh_token, oauth2::TokenAnswer &tokens, std::string &why);
+// Where a refresh token works once, an old one stands for its newest successor in this process.
+Refreshed RefreshTokens(const TokenSite &site, std::string refresh_token, oauth2::TokenAnswer &tokens, std::string &why);
 
 // Opens the browser and waits up to a minute for the user. `default_port`: for a redirect address on localhost that names none.
 oauth2::TokenAnswer LogInWithBrowser(const TokenSite &site, const std::string &redirect_uri, int default_port);

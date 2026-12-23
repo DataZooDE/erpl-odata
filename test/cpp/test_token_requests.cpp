@@ -396,3 +396,171 @@ TEST_CASE("a token that Graph refuses is replaced once", "[tokens][microsoft_ent
     CHECK(result->Fetch()->GetValue(0, 0).ToString() == "1");
     CHECK(server.RequestsFor("/tenant-2/oauth2/v2.0/token").size() == 2);
 }
+
+TEST_CASE("a Datasphere login is renewed with its refresh token", "[tokens][datasphere]") {
+    ODataTestServer server;
+    server.OnPath("/token", CannedResponse::Json(R"({"access_token":"at-2","refresh_token":"rt-2","expires_in":3600})"));
+    Database db;
+    db.DatasphereSecret("d", server.Url("/token"), "grant_type=authorization_code\nscope=read\nrefresh_token=rt-1\n");
+    CHECK(db.Datasphere("d") == "at-2");
+    const auto requests = server.RequestsFor("/token");
+    REQUIRE(requests.size() == 1);
+    CHECK(requests[0].Header("Authorization") == "Basic c2ItYSFiMXxjbGllbnQhYjI6cysvPcO8ICU=");
+    CHECK(Lines(Form(requests[0])) == "grant_type=refresh_token\nrefresh_token=rt-1\n");
+    CHECK(db.Kept("d", "refresh_token") == "rt-2");
+    CHECK(db.Kept("d", "scope") == "read");
+    CHECK(db.Datasphere("d") == "at-2");
+    CHECK(server.RequestCount() == 1);
+}
+
+TEST_CASE("a Datasphere login is renewed once for everybody who waits", "[tokens][datasphere][threads]") {
+    ODataTestServer server;
+    server.OnPathSequence("/token", {CannedResponse::Json(R"({"access_token":"at-2","refresh_token":"rt-2","expires_in":3600})").DelayedBy(200),
+                                     CannedResponse::Json(R"({"error":"invalid_grant"})", 401)});
+    Database db;
+    db.DatasphereSecret("d", server.Url("/token"), "grant_type=authorization_code\nrefresh_token=rt-1\n");
+    std::vector<std::string> tokens(4);
+    std::vector<std::thread> threads;
+    for (auto &token : tokens) {
+        threads.emplace_back([&] {
+            duckdb::Connection con(*db.Con().context->db);
+            token = Failure([&] {
+                con.context->RunFunctionInTransaction([&] { throw std::runtime_error(ResolveDatasphereAuth(*con.context, "d").access_token); });
+            });
+        });
+    }
+    for (auto &thread : threads) {
+        thread.join();
+    }
+    CHECK(tokens == std::vector<std::string>(4, "at-2"));
+    CHECK(server.RequestCount() == 1);
+}
+
+#ifdef __linux__
+// Stands in for the browser: notes the address it should open.
+class FakeBrowser {
+public:
+    FakeBrowser() : directory(std::filesystem::temp_directory_path() / ("erpl_browser_" + std::to_string(::getpid()))) {
+        std::filesystem::create_directories(directory);
+        std::ofstream(directory / "xdg-open") << "#!/bin/sh\nprintf %s \"$1\" > '" << (directory / "part").string() << "'\nmv '"
+                                              << (directory / "part").string() << "' '" << (directory / "url").string() << "'\n";
+        std::filesystem::permissions(directory / "xdg-open", std::filesystem::perms::owner_all);
+        for (const auto name : {"PATH", "DISPLAY"}) {
+            const auto value = std::getenv(name);
+            before.emplace_back(name, value ? value : "");
+        }
+        setenv("PATH", (directory.string() + ":" + before[0].second).c_str(), 1);
+        setenv("DISPLAY", ":0", 1);
+    }
+    ~FakeBrowser() {
+        for (const auto &variable : before) {
+            variable.second.empty() ? unsetenv(variable.first.c_str()) : setenv(variable.first.c_str(), variable.second.c_str(), 1);
+        }
+        std::error_code ignored;
+        std::filesystem::remove_all(directory, ignored);
+    }
+    //! The address, or "" if none is opened in time.
+    std::string Opened(std::chrono::milliseconds time = std::chrono::seconds(10)) {
+        for (const auto end = std::chrono::steady_clock::now() + time; std::chrono::steady_clock::now() < end;) {
+            std::ifstream file(directory / "url");
+            std::string url;
+            if (std::getline(file, url)) {
+                return url;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return "";
+    }
+
+private:
+    const std::filesystem::path directory;
+    std::vector<std::pair<std::string, std::string>> before;
+};
+
+TEST_CASE("a Datasphere login in the browser", "[tokens][datasphere][browser]") {
+    ODataTestServer server;
+    server.OnMatch([](const RecordedRequest &r) { return Contains(r.body, "refresh_token="); },
+                   CannedResponse::Json(R"({"error":"invalid_token","error_description":"expired"})", 401));
+    server.OnPath("/token", CannedResponse::Json(R"({"access_token":"at-1","refresh_token":"rt-9","expires_in":3600})"));
+    FakeBrowser browser;
+    const auto redirect = "http://localhost:" + std::to_string(ODataTestServer().Port()) + "/callback";
+    Database db;
+    const std::string more = "grant_type=authorization_code\nredirect_uri=" + redirect + "\n";
+    size_t requests = 1;
+    std::string token;
+    const auto start = [&] { return std::thread([&] { token = Failure([&] { throw std::runtime_error(db.Datasphere("d")); }); }); };
+    const auto field = [](const std::string &url, const std::string &name) {
+        const auto at = url.find("&" + name + "=");
+        return at == std::string::npos ? "" : FormDecode(url.substr(at + name.size() + 2, url.find('&', at + 1) - at - name.size() - 2));
+    };
+    const auto answer = [&](const std::string &with) {
+        const auto url = browser.Opened();
+        INFO(url);
+        CHECK(Contains(url, "https://invented.authentication.invalid.hana.ondemand.com/oauth/authorize?"));
+        CHECK(field(url, "redirect_uri") == redirect);
+        HttpSender().Get(redirect + "?state=" + field(url, "state") + "&" + with);
+    };
+    SECTION("without a refresh token") {
+        db.DatasphereSecret("d", server.Url("/token"), more);
+        auto query = start();
+        answer("code=c-1");
+        query.join();
+        CHECK(token == "at-1");
+    }
+    SECTION("because the refresh token is refused") {
+        db.DatasphereSecret("d", server.Url("/token"), more + "refresh_token=rt-1\n");
+        auto query = start();
+        answer("code=c-1");
+        query.join();
+        CHECK(token == "at-1");
+        requests = 2;
+    }
+    SECTION("that the user refuses") {
+        db.DatasphereSecret("d", server.Url("/token"), more);
+        auto query = start();
+        answer("error=access_denied");
+        query.join();
+        CHECK(Contains(token, "access_denied"));
+        CHECK(server.RequestCount() == 0);
+        return;
+    }
+    SECTION("ends at once with Ctrl-C") {
+        db.DatasphereSecret("d", server.Url("/token"), more);
+        auto query = start();
+        CHECK(browser.Opened() != "");
+        const auto pressed = std::chrono::steady_clock::now();
+        db.Con().Interrupt();
+        query.join();
+        CHECK(std::chrono::steady_clock::now() - pressed < std::chrono::seconds(2));
+        CHECK(Contains(token, "Interrupted"));
+        return;
+    }
+    const auto sent = server.RequestsFor("/token");
+    REQUIRE(sent.size() == requests);
+    auto form = Form(sent.back());
+    CHECK(form["code_verifier"].size() >= 43);
+    form.erase("code_verifier");
+    CHECK(Lines(form) == "code=c-1\ngrant_type=authorization_code\nredirect_uri=" + redirect + "\n");
+    CHECK(sent.back().Header("Authorization") == "Basic c2ItYSFiMXxjbGllbnQhYjI6cysvPcO8ICU=");
+    CHECK(db.Kept("d", "refresh_token") == "rt-9");
+}
+
+TEST_CASE("no browser opens without external access or after a failure", "[tokens][datasphere][browser]") {
+    ODataTestServer server;
+    server.OnPath("/token", CannedResponse::Error(503));
+    FakeBrowser browser;
+    Database db;
+    db.DatasphereSecret("d", server.Url("/token"), "grant_type=authorization_code\nrefresh_token=rt-1\n");
+    SECTION("after a failure") {
+        CHECK(Failure([&] { db.Datasphere("d"); }) == "Request returned HTTP 503 for HTTP POST to '" + server.Url("/token") + "'");
+    }
+    SECTION("without external access") {
+        db.DatasphereSecret("d", server.Url("/token"), "grant_type=authorization_code\n");
+        db.Run("SET enable_external_access = false");
+        CHECK(Failure([&] { db.Datasphere("d"); }) ==
+              "invented.authentication.invalid.hana.ondemand.com cannot be reached: enable_external_access is false in this session");
+        CHECK(server.RequestCount() == 0);
+    }
+    CHECK(browser.Opened(std::chrono::milliseconds(300)) == "");
+}
+#endif

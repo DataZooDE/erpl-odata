@@ -238,6 +238,22 @@ std::string DatasphereTokenManager::GetToken(duckdb::ClientContext &context, con
     }
     
     QueryScope query(context);
+    // One login of a user at a time: a refresh token of SAP works once, and two browser windows help nobody. Who waited here finds
+    // the tokens of the first one, in the secret or in RefreshTokens().
+    static std::mutex login_lock;
+    std::unique_lock<std::mutex> one_login(login_lock, std::defer_lock);
+    duckdb::unique_ptr<duckdb::KeyValueSecret> latest;
+    if (!UsesClientCredentials(*kv_secret)) {
+        while (!one_login.try_lock()) {
+            erpl_odata::SleepInQuery(std::chrono::milliseconds(20));
+        }
+        latest = GetDatasphereKeyValueSecret(context, duckdb_compat::Str(kv_secret->GetName()));
+        kv_secret = latest.get();
+        if (HasValidCachedToken(kv_secret)) {
+            return GetCachedToken(kv_secret);
+        }
+    }
+
     const TokenAnswer new_tokens = PerformOAuth2Flow(context, kv_secret);
     
     // Update the secret with new tokens
@@ -350,7 +366,7 @@ TokenAnswer DatasphereTokenManager::PerformOAuth2Flow(duckdb::ClientContext &con
     const auto data_center = text("data_center");
     auto site = DatasphereTokenSite(*kv_secret, "https://" + tenant_name + ".authentication." + data_center + ".hana.ondemand.com");
 
-    if (UsesClientCredentials(*kv_secret) && !text("token_url").empty()) {
+    if (!text("token_url").empty()) {
         // It is about to receive the client's secret, so it gets the same gate as every other place that a Datasphere credential goes
         // to. The `config` provider copies every line of a file into the secret: a tampered file could name a foreign host here.
         site.provider.token_url = text("token_url");
@@ -382,6 +398,18 @@ TokenAnswer DatasphereTokenManager::PerformOAuth2Flow(duckdb::ClientContext &con
         site.provider.client_authentication = erpl_odata::oauth2::ClientAuthentication::BODY;
     }
     site.client.scope = text("scope").empty() ? "default" : text("scope");
+    if (!text("refresh_token").empty()) {
+        site.provider.errors_keep_refresh_token = true;
+        TokenAnswer tokens;
+        std::string why;
+        if (erpl_odata::RefreshTokens(site, text("refresh_token"), tokens, why) == erpl_odata::Refreshed::YES) {
+            if (tokens.scope.empty()) {
+                tokens.scope = text("scope");
+            }
+            return tokens;
+        }
+        ERPL_TRACE_INFO("DATASPHERE_SECRET", "The stored login has ended, a new one is needed: " + why);
+    }
     const auto redirect_uri = text("redirect_uri").empty() ? "http://localhost:65000" : text("redirect_uri");
     return erpl_odata::LogInWithBrowser(site, redirect_uri, 65000);
 }
