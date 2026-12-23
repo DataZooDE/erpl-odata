@@ -163,6 +163,12 @@ struct SharePointWriteGlobalState : public GlobalSinkState {
 	RowsWritten rows;
 };
 
+static void RefuseReturning(bool wanted, const char *what) {
+	if (wanted) {
+		throw duckdb::NotImplementedException("RETURNING is not supported for %s an attached SharePoint list: read the list again", what);
+	}
+}
+
 // -------------------------------------------------------------------------------------------------
 // PhysicalSharePointInsert
 // -------------------------------------------------------------------------------------------------
@@ -780,6 +786,7 @@ duckdb::PhysicalOperator &SharePointCatalog::PlanInsert(duckdb::ClientContext &c
 	if (!plan) {
 		throw duckdb::InvalidInputException("INSERT requires a source (VALUES or SELECT)");
 	}
+	RefuseReturning(op.return_chunk, "an INSERT into");
 
 	auto &sp_table = op.table.Cast<SharePointTableEntry>();
 
@@ -807,6 +814,7 @@ duckdb::PhysicalOperator &SharePointCatalog::PlanDelete(duckdb::ClientContext &c
                                                          duckdb::LogicalDelete &op,
                                                          duckdb::PhysicalOperator &plan) {
 	auto &sp_table = op.table.Cast<SharePointTableEntry>();
+	RefuseReturning(op.return_chunk, "a DELETE from");
 
 	// BindRowIdColumns injects the virtual "rowid" (COLUMN_IDENTIFIER_ROW_ID) into
 	// the scan and records its resolved physical chunk index in op.expressions[0].
@@ -832,6 +840,7 @@ duckdb::PhysicalOperator &SharePointCatalog::PlanUpdate(duckdb::ClientContext &c
                                                          duckdb::PhysicalOperator &plan) {
 	auto &sp_table = op.table.Cast<SharePointTableEntry>();
 
+	RefuseReturning(op.return_chunk, "an UPDATE of");
 
 	std::vector<std::string> all_names;
 	for (const auto &col : op.table.GetColumns().Physical()) {

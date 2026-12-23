@@ -545,6 +545,9 @@ duckdb::PhysicalOperator &ExcelCatalog::PlanInsert(duckdb::ClientContext &contex
 	if (!plan) {
 		throw duckdb::InvalidInputException("INSERT requires a source (VALUES or SELECT)");
 	}
+	if (op.return_chunk) {
+		throw duckdb::NotImplementedException("RETURNING is not supported for an INSERT into an attached workbook: read the table again");
+	}
 
 	auto &excel_table = op.table.Cast<ExcelTableEntry>();
 

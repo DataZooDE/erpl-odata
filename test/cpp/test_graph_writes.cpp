@@ -107,6 +107,23 @@ TEST_CASE("UPDATE changes the fields of a SharePoint list", "[graph][writes]") {
     CHECK(office.Run("SELECT 42") == "ok"); // the database still works
 }
 
+TEST_CASE("RETURNING is refused where nothing can be returned", "[graph][writes]") {
+    Office office;
+    ServeList(office);
+    ServeItems(office);
+    ServeWorkbook(office);
+    REQUIRE(office.Run(kAttachList) == "ok");
+    REQUIRE(office.Run(kAttachWorkbook) == "ok");
+    const auto sql = GENERATE("INSERT INTO sp.Orders (\"Title\") VALUES ('x') RETURNING *", "UPDATE sp.Orders SET Amount = 1 RETURNING \"Title\"",
+                              "DELETE FROM sp.Orders RETURNING id", "INSERT INTO wb.T VALUES ('x') RETURNING \"Name\"");
+    const auto text = office.Run(sql);
+    INFO(text);
+    CHECK(Contains(text, "Not implemented Error: RETURNING is not supported for "));
+    CHECK(Sent(office, "PATCH").empty());
+    CHECK(Sent(office, "DELETE").empty());
+    CHECK(office.server.RequestsFor(kWorkbook + "/createSession").empty());
+}
+
 TEST_CASE("a write that fails says how many rows it has written", "[graph][writes]") {
     Office office;
     ServeList(office);
