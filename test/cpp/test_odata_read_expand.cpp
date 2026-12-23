@@ -35,7 +35,7 @@
 #include "odata_client.hpp"
 #include "odata_read_functions.hpp"
 #include "odata_test_server.hpp"
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_send.hpp"
 
 #include <memory>
 #include <string>
@@ -222,7 +222,7 @@ void RequireExpandReachesTheService(const std::string &expand)
 // touches neither the network nor the pushdown helper, so spinning up a server
 // here would only make the test slower and less clear about what it covers.
 TEST_CASE("ODataReadBindData stores the expand clause verbatim", "[odata_expand][unit]") {
-    auto http_client = std::make_shared<erpl_web::HttpClient>();
+    auto http_client = std::make_shared<erpl_web::HttpSender>();
     erpl_web::HttpUrl url("http://127.0.0.1:1/service/Customers");
     auto auth_params = std::make_shared<erpl_web::HttpAuthParams>();
     auto odata_client =
@@ -271,7 +271,7 @@ TEST_CASE("ODataReadBindData appends expanded navigation properties to the schem
                   CannedResponse::Json(MakeV4Page(server.Url("/nw/$metadata") + "#Products",
                                                   {NorthwindV4Service::PRODUCT_CHAI})));
 
-    auto http_client = std::make_shared<erpl_web::HttpClient>();
+    auto http_client = std::make_shared<erpl_web::HttpSender>();
     erpl_web::HttpUrl url(server.Url("/nw/Products"));
     auto auth_params = std::make_shared<erpl_web::HttpAuthParams>();
     auto odata_client =

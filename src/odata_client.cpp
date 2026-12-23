@@ -132,19 +132,19 @@ void ODataClient<TResponse>::DetectODataVersion()
 
 // ----------------------------------------------------------------------
 
-ODataEntitySetClient::ODataEntitySetClient(std::shared_ptr<HttpClient> http_client, const HttpUrl& url, const Edmx& edmx)
+ODataEntitySetClient::ODataEntitySetClient(std::shared_ptr<HttpSender> http_client, const HttpUrl& url, const Edmx& edmx)
     : ODataClient(http_client, url, nullptr)
 { }
 
-ODataEntitySetClient::ODataEntitySetClient(std::shared_ptr<HttpClient> http_client, const HttpUrl& url)
+ODataEntitySetClient::ODataEntitySetClient(std::shared_ptr<HttpSender> http_client, const HttpUrl& url)
     : ODataClient(http_client, url, nullptr)
 { }
 
-ODataEntitySetClient::ODataEntitySetClient(std::shared_ptr<HttpClient> http_client, const HttpUrl& url, const Edmx& edmx, std::shared_ptr<HttpAuthParams> auth_params)
+ODataEntitySetClient::ODataEntitySetClient(std::shared_ptr<HttpSender> http_client, const HttpUrl& url, const Edmx& edmx, std::shared_ptr<HttpAuthParams> auth_params)
     : ODataClient(http_client, url, auth_params)
 { }
 
-ODataEntitySetClient::ODataEntitySetClient(std::shared_ptr<HttpClient> http_client, const HttpUrl& url, std::shared_ptr<HttpAuthParams> auth_params)
+ODataEntitySetClient::ODataEntitySetClient(std::shared_ptr<HttpSender> http_client, const HttpUrl& url, std::shared_ptr<HttpAuthParams> auth_params)
     : ODataClient(http_client, url, auth_params)
 { }
 
@@ -184,7 +184,7 @@ std::string ODataEntitySetClient::GetMetadataContextUrl()
     }
     return metadata_context_url;
 }
-ODataEntitySetClient::ODataEntitySetClient(std::shared_ptr<HttpClient> http_client, const HttpUrl& url,
+ODataEntitySetClient::ODataEntitySetClient(std::shared_ptr<HttpSender> http_client, const HttpUrl& url,
                                            const HttpUrl& service_origin, std::shared_ptr<HttpAuthParams> auth_params)
     : ODataClient(http_client, url, service_origin, auth_params)
 { }
@@ -668,11 +668,11 @@ std::vector<ODataEntitySetReference> ODataServiceResponse::EntitySets()
 
 // ----------------------------------------------------------------------
 
-ODataServiceClient::ODataServiceClient(std::shared_ptr<HttpClient> http_client, const HttpUrl& url)
+ODataServiceClient::ODataServiceClient(std::shared_ptr<HttpSender> http_client, const HttpUrl& url)
     : ODataClient(http_client, url, nullptr)
 { }
 
-ODataServiceClient::ODataServiceClient(std::shared_ptr<HttpClient> http_client, const HttpUrl& url, std::shared_ptr<HttpAuthParams> auth_params)
+ODataServiceClient::ODataServiceClient(std::shared_ptr<HttpSender> http_client, const HttpUrl& url, std::shared_ptr<HttpAuthParams> auth_params)
     : ODataClient(http_client, url, auth_params)
 { }
 
@@ -744,7 +744,7 @@ ODataClientFactory::ProbeResult ODataClientFactory::ProbeUrl(const std::string& 
     // Create HTTP client with URL encoding disabled for OData (V2 & V4)
     HttpParams http_params;
     http_params.url_encode = false;
-    auto http_client = std::make_shared<HttpClient>(http_params);
+    auto http_client = std::make_shared<HttpSender>(http_params);
     
     // Normalize URL: preserve existing query parameters and ensure $format=json is present
     HttpUrl normalized_url(url);
@@ -926,7 +926,7 @@ std::shared_ptr<ODataEntitySetClient> ODataClientFactory::CreateEntitySetClient(
     // Create HTTP client with URL encoding disabled for OData (V2 & V4)
     HttpParams http_params;
     http_params.url_encode = false;
-    auto http_client = std::make_shared<HttpClient>(http_params);
+    auto http_client = std::make_shared<HttpSender>(http_params);
     
     auto client = std::make_shared<ODataEntitySetClient>(http_client, result.normalized_url, result.auth_params);
     
@@ -943,7 +943,7 @@ std::shared_ptr<ODataServiceClient> ODataClientFactory::CreateServiceClient(cons
     // Create HTTP client with URL encoding disabled for OData (V2 & V4)
     HttpParams http_params;
     http_params.url_encode = false;
-    auto http_client = std::make_shared<HttpClient>(http_params);
+    auto http_client = std::make_shared<HttpSender>(http_params);
     
     auto client = std::make_shared<ODataServiceClient>(http_client, result.normalized_url, result.auth_params);
     

@@ -2,7 +2,7 @@
 #include "odata_read_functions.hpp"
 #include "odata_client.hpp"
 #include "odata_edm.hpp"
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_send.hpp"
 #include <algorithm>
 
 using namespace erpl_web;
@@ -46,7 +46,7 @@ static void SeedEdmCache() {
 }
 
 static std::shared_ptr<ODataEntitySetClient> MakeClientForUrl(ODataVersion version, const std::string &url_string) {
-    auto http_client = std::make_shared<HttpClient>();
+    auto http_client = std::make_shared<HttpSender>();
     HttpUrl url(url_string);
     auto auth_params = std::make_shared<HttpAuthParams>();
     auto client = std::make_shared<ODataEntitySetClient>(http_client, url, auth_params);

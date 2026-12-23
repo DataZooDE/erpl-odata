@@ -107,12 +107,18 @@ include_directories(duckdb-compat/include)
 
 # Its transport needs zlib and brings its own httplib where DuckDB's is older.
 set(DATAZOO_HTTP_TRANSPORT ON CACHE BOOL "" FORCE)
+# Its old HTTP client and login classes: nothing here uses them.
+set(DATAZOO_OAUTH2_OLD_CLIENT OFF CACHE BOOL "" FORCE)
 add_subdirectory(datazoo-http)
 target_compile_definitions(datazoo_oauth2 PUBLIC DATAZOO_OAUTH2_USE_HOST_TRACING)
 target_include_directories(datazoo_oauth2 PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/include>)
 
 set(EXTENSION_SOURCES
     src/tracing.cpp
+    src/http_types.cpp
+    src/http_send.cpp
+    src/oauth_tokens.cpp
+    src/charset_converter.cpp
     src/conversion_failure_log.cpp
     src/duckdb_argument_helper.cpp
     src/odata_attach_functions.cpp
@@ -155,7 +161,6 @@ set(EXTENSION_SOURCES
     src/sac_attach_functions.cpp
     src/sac_secret_helper.cpp
     src/sac_secret.cpp
-    src/sac_http_pool.cpp
     src/sac_read_functions.cpp
     src/delta_share_client.cpp
     src/delta_share_scan.cpp

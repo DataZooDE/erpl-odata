@@ -57,11 +57,11 @@ void GraphClient::SetLoopbackBaseUrlForTest(const std::string &url) {
     if (!url.empty()) {
         const HttpUrl parsed(url);
         const auto port = parsed.Port();
-        if (parsed.Scheme() != "http" || parsed.Host() != "127.0.0.1" || port.empty() ||
+        if ((parsed.Scheme() != "http" && parsed.Scheme() != "https") || parsed.Host() != "127.0.0.1" || port.empty() ||
             parsed.Path() != "/v1.0" || !parsed.Username().empty() || !parsed.Password().empty() ||
             !parsed.Query().empty() || !parsed.Fragment().empty() || !parsed.IsWireSafeTarget() ||
             std::stoul(port) == 0 || std::stoul(port) > 65535) {
-            throw std::invalid_argument("Graph test base URL must be a 127.0.0.1 HTTP endpoint with a port");
+            throw std::invalid_argument("Graph test base URL must be a 127.0.0.1 endpoint with a port");
         }
     }
     std::lock_guard<std::mutex> guard(graph_base_url_mutex);

@@ -1,4 +1,5 @@
 #include "graph_excel_catalog.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "graph_excel_client.hpp"
 #include "graph_write_helpers.hpp"
@@ -195,6 +196,7 @@ public:
 	duckdb::SinkResultType Sink(duckdb::ExecutionContext &context,
 	                            duckdb::DataChunk &chunk,
 	                            duckdb::OperatorSinkInput &input) const override {
+		QueryScope query(context.client);
 		auto &g = input.global_state.Cast<ExcelWriteGlobalState>();
 		// Build 2-D array JSON for this chunk and POST to the add rows endpoint
 		const std::string rows_json = DataChunkToExcelAddRowsBody(chunk, column_names_);
@@ -280,6 +282,7 @@ void ExcelSchemaEntry::Alter(duckdb::CatalogTransaction, duckdb::AlterInfo &) {
 
 void ExcelSchemaEntry::Scan(duckdb::ClientContext &context, duckdb::CatalogType type,
                              const std::function<void(duckdb::CatalogEntry &)> &callback) {
+	QueryScope query(context);
 	if (type == duckdb::CatalogType::TABLE_ENTRY) {
 		std::lock_guard<std::mutex> lock(tables_mutex_);
 		if (!tables_loaded_) {
@@ -311,6 +314,7 @@ void ExcelSchemaEntry::DropEntry(duckdb::ClientContext &, duckdb::DropInfo &) {
 
 duckdb::optional_ptr<duckdb::CatalogEntry> ExcelSchemaEntry::LookupEntry(duckdb::CatalogTransaction transaction,
                                                                            const duckdb::EntryLookupInfo &lookup_info) {
+	QueryScope query(transaction);
 	if (lookup_info.GetCatalogType() == duckdb::CatalogType::TABLE_ENTRY) {
 		std::lock_guard<std::mutex> lock(tables_mutex_);
 		if (!tables_loaded_) {
@@ -447,7 +451,7 @@ duckdb::TableFunction ExcelTableEntry::GetScanFunction(duckdb::ClientContext &,
 
 	bind_data = std::move(scan_data);
 
-	duckdb::TableFunction fn("excel_table_scan", {}, ExcelTableScan, nullptr,
+	duckdb::TableFunction fn("excel_table_scan", {}, InQuery<&ExcelTableScan>, nullptr,
 	                         GraphJsonArrayScanState::Init, ExcelTableScanInitLocal);
 	fn.projection_pushdown = true;
 	fn.get_bind_info = ExcelTableScanGetBindInfo;

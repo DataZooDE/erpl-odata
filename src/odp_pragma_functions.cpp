@@ -1,4 +1,5 @@
 #include "odp_pragma_functions.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include <unordered_set>
 #include "odp_subscription_repository.hpp"
@@ -226,11 +227,11 @@ duckdb::TableFunctionSet CreateOdpListSubscriptionsFunction() {
     // Table function: odp_odata_list_subscriptions()
     duckdb::TableFunction list_function(
         {},  // No parameters
-        OdpListSubscriptionsScan,
-        OdpListSubscriptionsBind
+        InQuery<&OdpListSubscriptionsScan>,
+        InQuery<&OdpListSubscriptionsBind>
     );
     
-    list_function.init_global = OdpListSubscriptionsInit;
+    list_function.init_global = InQuery<&OdpListSubscriptionsInit>;
 
     function_set.AddFunction(list_function);
     
@@ -245,9 +246,9 @@ duckdb::PragmaFunctionSet CreateOdpRemoveSubscriptionFunction() {
     // (ANY, BOOLEAN) was registered, which made the flag mandatory.
     duckdb::PragmaFunctionSet function_set("odp_odata_remove_subscription");
     function_set.AddFunction(duckdb::PragmaFunction::PragmaCall(
-        "odp_odata_remove_subscription", OdpRemoveSubscriptionPragma, {duckdb::LogicalType::ANY}));
+        "odp_odata_remove_subscription", InQuery<&OdpRemoveSubscriptionPragma>, {duckdb::LogicalType::ANY}));
     function_set.AddFunction(duckdb::PragmaFunction::PragmaCall(
-        "odp_odata_remove_subscription", OdpRemoveSubscriptionPragma,
+        "odp_odata_remove_subscription", InQuery<&OdpRemoveSubscriptionPragma>,
         {duckdb::LogicalType::ANY, duckdb::LogicalType::BOOLEAN}));
 
     ERPL_TRACE_INFO("ODP_PRAGMA_REGISTRATION", "ODP_REMOVE_SUBSCRIPTION pragma registered successfully");

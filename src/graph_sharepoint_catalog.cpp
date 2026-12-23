@@ -1,4 +1,5 @@
 #include "graph_sharepoint_catalog.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "graph_sharepoint_client.hpp"
 #include "graph_sharepoint_type_mapper.hpp"
@@ -185,6 +186,7 @@ public:
 		return make_uniq<LocalSinkState>();
 	}
 	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const override {
+		QueryScope query(context.client);
 		auto &g = input.global_state.Cast<SharePointWriteGlobalState>();
 		GraphSharePointClient client(g.auth_params);
 
@@ -245,6 +247,7 @@ public:
 		return make_uniq<LocalSinkState>();
 	}
 	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const override {
+		QueryScope query(context.client);
 		auto &g = input.global_state.Cast<SharePointWriteGlobalState>();
 		GraphSharePointClient client(g.auth_params);
 
@@ -316,6 +319,7 @@ public:
 		return make_uniq<LocalSinkState>();
 	}
 	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const override {
+		QueryScope query(context.client);
 		auto &g = input.global_state.Cast<SharePointWriteGlobalState>();
 		GraphSharePointClient client(g.auth_params);
 
@@ -440,6 +444,7 @@ void SharePointSchemaEntry::Alter(duckdb::CatalogTransaction transaction, duckdb
 }
 
 void SharePointSchemaEntry::Scan(duckdb::ClientContext &context, duckdb::CatalogType type, const std::function<void(duckdb::CatalogEntry &)> &callback) {
+	QueryScope query(context);
 	if (type == duckdb::CatalogType::TABLE_ENTRY) {
 		std::lock_guard<std::mutex> lock(tables_mutex);
 		if (!tables_loaded) {
@@ -470,6 +475,7 @@ void SharePointSchemaEntry::DropEntry(duckdb::ClientContext &context, duckdb::Dr
 }
 
 duckdb::optional_ptr<duckdb::CatalogEntry> SharePointSchemaEntry::GetEntry(duckdb::CatalogTransaction transaction, duckdb::CatalogType type, const std::string &name) {
+	QueryScope query(transaction);
 	if (type == duckdb::CatalogType::TABLE_ENTRY) {
 		std::lock_guard<std::mutex> lock(tables_mutex);
 		if (!tables_loaded) {
@@ -485,6 +491,7 @@ duckdb::optional_ptr<duckdb::CatalogEntry> SharePointSchemaEntry::GetEntry(duckd
 }
 
 duckdb::optional_ptr<duckdb::CatalogEntry> SharePointSchemaEntry::LookupEntry(duckdb::CatalogTransaction transaction, const duckdb::EntryLookupInfo &lookup_info) {
+	QueryScope query(transaction);
 	if (lookup_info.GetCatalogType() == duckdb::CatalogType::TABLE_ENTRY) {
 		std::lock_guard<std::mutex> lock(tables_mutex);
 		if (!tables_loaded) {
@@ -669,7 +676,7 @@ duckdb::TableFunction SharePointTableEntry::GetScanFunction(duckdb::ClientContex
 
 	bind_data = std::move(scan_bind_data);
 
-	duckdb::TableFunction table_function("sharepoint_list_scan", {}, SharePointListScan,
+	duckdb::TableFunction table_function("sharepoint_list_scan", {}, InQuery<&SharePointListScan>,
 	                                     nullptr, GraphJsonArrayScanState::Init, SharePointListScanInitLocal);
 	table_function.projection_pushdown = true;
 	table_function.get_bind_info = SharePointListScanGetBindInfo;

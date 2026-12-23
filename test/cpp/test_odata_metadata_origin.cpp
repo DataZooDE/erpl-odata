@@ -20,7 +20,7 @@ using erpl_web::test_support::TestDatabase;
 using erpl_web::test_support::CannedResponse;
 using erpl_web::test_support::ODataTestServer;
 using erpl_web::HttpAuthParams;
-using erpl_web::HttpClient;
+using erpl_web::HttpSender;
 using erpl_web::HttpParams;
 using erpl_web::HttpUrl;
 using erpl_web::ODataEntitySetClient;
@@ -40,7 +40,7 @@ TEST_CASE("credentials are not sent to a host named by @odata.context",
 
     // The client is opened against `service`, with credentials for it.
     HttpParams params;
-    auto http_client = std::make_shared<HttpClient>(params);
+    auto http_client = std::make_shared<HttpSender>(params);
     auto auth = std::make_shared<HttpAuthParams>();
     auth->basic_credentials = std::make_pair(std::string("user"), std::string("secret-password"));
 

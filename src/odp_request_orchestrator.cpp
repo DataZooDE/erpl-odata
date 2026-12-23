@@ -1,4 +1,5 @@
 #include "odp_request_orchestrator.hpp"
+#include "http_send.hpp"
 #include "odata_url_helpers.hpp"
 #include "odp_trace_redaction.hpp"
 #include "tracing.hpp"
@@ -87,7 +88,7 @@ OdpRequestOrchestrator::OdpRequestOrchestrator(std::shared_ptr<HttpAuthParams> a
     : http_factory_(std::make_unique<OdpHttpRequestFactory>(auth_params))
     , auth_params_(auth_params)
     , default_page_size_(default_page_size)
-    , sleep_function_([](std::chrono::milliseconds duration) { std::this_thread::sleep_for(duration); })
+    , sleep_function_([](std::chrono::milliseconds duration) { SleepInQuery(duration); })
 {
     ERPL_TRACE_INFO("ODP_ORCHESTRATOR", duckdb::StringUtil::Format(
         "Initializing request orchestrator with default page size: %u", default_page_size_));
@@ -95,7 +96,7 @@ OdpRequestOrchestrator::OdpRequestOrchestrator(std::shared_ptr<HttpAuthParams> a
     // Create HTTP client with OData-friendly settings
     HttpParams http_params;
     http_params.url_encode = false; // OData URLs should not be encoded
-    http_client_ = std::make_shared<HttpClient>(http_params);
+    http_client_ = std::make_shared<HttpSender>(http_params);
     
     // Set default page size on factory
     http_factory_->SetDefaultPageSize(default_page_size_);
@@ -161,7 +162,7 @@ OdpRequestOrchestrator::OdpRequestResult OdpRequestOrchestrator::ExecuteNextPage
 
     // The next link comes from the server. Attaching the caller's credentials to
     // whatever host it names would hand the bearer token to that host, so follow
-    // the rule HttpClient already applies to redirects: same origin keeps the
+    // the rule HttpSender already applies to redirects: same origin keeps the
     // credentials, anything else does not (#101).
     // Fail CLOSED on an unset origin. Written as `empty() || IsSameOrigin(...)` this gate
     // attached credentials to whatever host the server named whenever the origin had not

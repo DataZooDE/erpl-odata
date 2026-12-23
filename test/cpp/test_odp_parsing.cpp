@@ -1,7 +1,7 @@
 #include "catch.hpp"
 #include "odata_url_helpers.hpp"
 #include "odata_odp_functions.hpp"
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_types.hpp"
 #include "tracing.hpp"
 #include "yyjson.hpp"
 #include <memory>

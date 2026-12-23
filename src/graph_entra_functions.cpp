@@ -1,4 +1,5 @@
 #include "graph_entra_functions.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "graph_client.hpp"
 #include "graph_entra_client.hpp"
@@ -483,7 +484,7 @@ void GraphEntraFunctions::SignInLogsScan(
 
 void GraphEntraFunctions::Register(ExtensionLoader &loader) {
     {
-        TableFunction users_func("graph_users", {}, DATAZOO_GUARD(ERPL_ODATA_BANNER, UsersScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, UsersBind));
+        TableFunction users_func("graph_users", {}, ERPL_CALLBACK(UsersScan), ERPL_CALLBACK(UsersBind));
         duckdb_compat::AddNamedParameter(users_func, "secret", LogicalType::VARCHAR);
         users_func.init_global = ScanRowCursorState::Init;
         CreateTableFunctionInfo info(users_func);
@@ -498,7 +499,7 @@ void GraphEntraFunctions::Register(ExtensionLoader &loader) {
         loader.RegisterFunction(std::move(info));
     }
     {
-        TableFunction groups_func("graph_groups", {}, DATAZOO_GUARD(ERPL_ODATA_BANNER, GroupsScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, GroupsBind));
+        TableFunction groups_func("graph_groups", {}, ERPL_CALLBACK(GroupsScan), ERPL_CALLBACK(GroupsBind));
         duckdb_compat::AddNamedParameter(groups_func, "secret", LogicalType::VARCHAR);
         groups_func.init_global = ScanRowCursorState::Init;
         CreateTableFunctionInfo info(groups_func);
@@ -513,7 +514,7 @@ void GraphEntraFunctions::Register(ExtensionLoader &loader) {
         loader.RegisterFunction(std::move(info));
     }
     {
-        TableFunction devices_func("graph_devices", {}, DATAZOO_GUARD(ERPL_ODATA_BANNER, DevicesScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, DevicesBind));
+        TableFunction devices_func("graph_devices", {}, ERPL_CALLBACK(DevicesScan), ERPL_CALLBACK(DevicesBind));
         duckdb_compat::AddNamedParameter(devices_func, "secret", LogicalType::VARCHAR);
         devices_func.init_global = ScanRowCursorState::Init;
         CreateTableFunctionInfo info(devices_func);
@@ -528,7 +529,7 @@ void GraphEntraFunctions::Register(ExtensionLoader &loader) {
         loader.RegisterFunction(std::move(info));
     }
     {
-        TableFunction signin_logs_func("graph_signin_logs", {}, DATAZOO_GUARD(ERPL_ODATA_BANNER, SignInLogsScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, SignInLogsBind));
+        TableFunction signin_logs_func("graph_signin_logs", {}, ERPL_CALLBACK(SignInLogsScan), ERPL_CALLBACK(SignInLogsBind));
         duckdb_compat::AddNamedParameter(signin_logs_func, "secret", LogicalType::VARCHAR);
         signin_logs_func.init_global = ScanRowCursorState::Init;
         CreateTableFunctionInfo info(signin_logs_func);

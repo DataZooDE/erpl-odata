@@ -1,4 +1,5 @@
 #include "graph_sharepoint_copy.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "graph_sharepoint_client.hpp"
 #include "graph_excel_secret.hpp"
@@ -178,14 +179,14 @@ static void SharePointListCopyFinalize(
 
 void RegisterSharePointListCopyFunction(duckdb::ExtensionLoader &loader) {
     CopyFunction fn("graph_sharepoint_list");
-    fn.copy_to_bind              = SharePointListCopyBind;
-    fn.copy_to_initialize_global = SharePointListCopyInitializeGlobal;
-    fn.copy_to_initialize_local  = SharePointListCopyInitializeLocal;
-    fn.copy_to_sink              = SharePointListCopySink;
+    fn.copy_to_bind              = InQuery<&SharePointListCopyBind>;
+    fn.copy_to_initialize_global = InQuery<&SharePointListCopyInitializeGlobal>;
+    fn.copy_to_initialize_local  = InQuery<&SharePointListCopyInitializeLocal>;
+    fn.copy_to_sink              = InQuery<&SharePointListCopySink>;
     // DuckDB 2.0 requires a combine callback for parallel COPY even though
     // this writer accumulates no thread-local state to combine.
-    fn.copy_to_combine           = SharePointListCopyCombine;
-    fn.copy_to_finalize          = SharePointListCopyFinalize;
+    fn.copy_to_combine           = InQuery<&SharePointListCopyCombine>;
+    fn.copy_to_finalize          = InQuery<&SharePointListCopyFinalize>;
 
     loader.RegisterFunction(std::move(fn));
 }

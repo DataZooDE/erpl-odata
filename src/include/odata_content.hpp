@@ -2,7 +2,7 @@
 
 #include "odata_edm.hpp"
 #include "conversion_failure_log.hpp"
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_types.hpp"
 #include "yyjson.hpp"
 
 #include <memory>

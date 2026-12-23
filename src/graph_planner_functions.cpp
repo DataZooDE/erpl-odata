@@ -1,4 +1,5 @@
 #include "graph_planner_functions.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "graph_client.hpp"
 #include "graph_planner_client.hpp"
@@ -386,7 +387,7 @@ void GraphPlannerFunctions::Register(ExtensionLoader &loader) {
 
     {
         TableFunction planner_plans("graph_planner_plans", {LogicalType::VARCHAR},
-                                    DATAZOO_GUARD(ERPL_ODATA_BANNER, PlansScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, PlansBind));
+                                    ERPL_CALLBACK(PlansScan), ERPL_CALLBACK(PlansBind));
         duckdb_compat::AddNamedParameter(planner_plans, "secret", LogicalType::VARCHAR);
         planner_plans.init_global = GraphJsonArrayScanState::Init;
         CreateTableFunctionInfo info(planner_plans);
@@ -402,7 +403,7 @@ void GraphPlannerFunctions::Register(ExtensionLoader &loader) {
     }
     {
         TableFunction planner_buckets("graph_planner_buckets", {LogicalType::VARCHAR},
-                                      DATAZOO_GUARD(ERPL_ODATA_BANNER, BucketsScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, BucketsBind));
+                                      ERPL_CALLBACK(BucketsScan), ERPL_CALLBACK(BucketsBind));
         duckdb_compat::AddNamedParameter(planner_buckets, "secret", LogicalType::VARCHAR);
         planner_buckets.init_global = GraphJsonArrayScanState::Init;
         CreateTableFunctionInfo info(planner_buckets);
@@ -418,7 +419,7 @@ void GraphPlannerFunctions::Register(ExtensionLoader &loader) {
     }
     {
         TableFunction planner_tasks("graph_planner_tasks", {LogicalType::VARCHAR},
-                                    DATAZOO_GUARD(ERPL_ODATA_BANNER, TasksScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, TasksBind));
+                                    ERPL_CALLBACK(TasksScan), ERPL_CALLBACK(TasksBind));
         duckdb_compat::AddNamedParameter(planner_tasks, "secret", LogicalType::VARCHAR);
         planner_tasks.init_global = GraphJsonArrayScanState::Init;
         CreateTableFunctionInfo info(planner_tasks);
@@ -436,7 +437,7 @@ void GraphPlannerFunctions::Register(ExtensionLoader &loader) {
     {
         TableFunction create_task("graph_planner_create_task",
                                    {LogicalType::VARCHAR, LogicalType::VARCHAR},
-                                   DATAZOO_GUARD(ERPL_ODATA_BANNER, CreateTaskScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, CreateTaskBind));
+                                   ERPL_CALLBACK(CreateTaskScan), ERPL_CALLBACK(CreateTaskBind));
         create_task.init_global = ScanRowCursorState::Init;
         duckdb_compat::AddNamedParameter(create_task, "bucket_id", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(create_task, "due_date", LogicalType::VARCHAR);

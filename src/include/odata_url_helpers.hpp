@@ -1,6 +1,6 @@
 #pragma once
 
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_send.hpp"
 
 #include <memory>
 
@@ -106,7 +106,7 @@ std::string HostOfAbsoluteHttpUrl(const std::string &value);
 // second encoding pass in the transport corrupts them. This used to be spelled out
 // three times, in the Business Central, Dataverse and Graph clients, plus a fourth
 // spelling in datasphere_catalog.cpp that forgot the flag entirely (GitHub #102).
-std::shared_ptr<HttpClient> CreateODataHttpClient();
+std::shared_ptr<HttpSender> CreateODataHttpClient();
 
 // One place that knows how a service hands back a change-tracking (delta) link, and how
 // to read the token out of it.
@@ -159,7 +159,7 @@ public:
 };
 
 // URL encoding/decoding helpers for OData query construction.
-// Always use httplib encode/decode to guarantee consistency with the HTTP client.
+// Always these encode/decode functions to guarantee consistency with the HTTP client.
 class ODataUrlCodec {
 public:
     // Percent-encode a complete query value (e.g., filter expression) per RFC3986

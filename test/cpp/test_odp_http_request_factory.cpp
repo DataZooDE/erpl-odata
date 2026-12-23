@@ -5,7 +5,7 @@
 #include "odp_http_request_factory.hpp"
 #include "odp_trace_redaction.hpp"
 #include "tracing.hpp"
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_types.hpp"
 
 #include <chrono>
 #include <filesystem>

@@ -1,8 +1,8 @@
 #pragma once
 
 #include "delta_share_types.hpp"
-#include "datazoo/oauth2/http_client.hpp"
-#include "datazoo/oauth2/timeout_http_client.hpp"
+#include "http_types.hpp"
+#include "http_send.hpp"
 #include "yyjson.hpp"
 #include <memory>
 #include <vector>
@@ -40,7 +40,7 @@ public:
 
 private:
     DeltaShareProfile profile_;
-    shared_ptr<TimeoutHttpClient> http_client_;
+    HttpSender http_client_;
 
     // Helper methods for URL building and request execution
     string BuildUrl(const string& path) const;

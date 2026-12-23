@@ -1,6 +1,5 @@
 #include "sac_client.hpp"
 #include "sac_url_builder.hpp"
-#include "sac_http_pool.hpp"
 #include <chrono>
 
 namespace erpl_web {
@@ -27,7 +26,7 @@ std::shared_ptr<ODataEntitySetClient> SacClientFactory::CreatePlanningDataClient
 
     auto url_str = BuildPlanningDataUrl(tenant, region, model_id);
     HttpUrl url(url_str);
-    auto http_client = SacHttpPool::GetHttpClient();
+    auto http_client = std::make_shared<HttpSender>();
     auto odata_client = std::make_shared<ODataEntitySetClient>(http_client, url, auth_params);
     odata_client->SetODataVersionDirectly(ODataVersion::V4);
     return odata_client;
@@ -40,7 +39,7 @@ std::shared_ptr<ODataEntitySetClient> SacClientFactory::CreateStoryServiceClient
 
     auto url_str = BuildStoryServiceUrl(tenant, region);
     HttpUrl url(url_str);
-    auto http_client = SacHttpPool::GetHttpClient();
+    auto http_client = std::make_shared<HttpSender>();
     auto odata_client = std::make_shared<ODataEntitySetClient>(http_client, url, auth_params);
     odata_client->SetODataVersionDirectly(ODataVersion::V4);
     return odata_client;
@@ -53,7 +52,7 @@ std::shared_ptr<ODataEntitySetClient> SacClientFactory::CreateModelServiceClient
 
     auto url_str = BuildModelServiceUrl(tenant, region);
     HttpUrl url(url_str);
-    auto http_client = SacHttpPool::GetHttpClient();
+    auto http_client = std::make_shared<HttpSender>();
     auto odata_client = std::make_shared<ODataEntitySetClient>(http_client, url, auth_params);
     odata_client->SetODataVersionDirectly(ODataVersion::V4);
     return odata_client;
@@ -66,7 +65,7 @@ std::shared_ptr<ODataEntitySetClient> SacClientFactory::CreateDataExportClient(
 
     auto url_str = BuildDataExportUrl(tenant, region);
     HttpUrl url(url_str);
-    auto http_client = SacHttpPool::GetHttpClient();
+    auto http_client = std::make_shared<HttpSender>();
     auto odata_client = std::make_shared<ODataEntitySetClient>(http_client, url, auth_params);
     odata_client->SetODataVersionDirectly(ODataVersion::V4);
     return odata_client;
@@ -79,7 +78,7 @@ std::shared_ptr<ODataServiceClient> SacClientFactory::CreateCatalogClient(
 
     auto url_str = BuildCatalogUrl(tenant, region);
     HttpUrl url(url_str);
-    auto http_client = SacHttpPool::GetHttpClient();
+    auto http_client = std::make_shared<HttpSender>();
     auto odata_service_client = std::make_shared<ODataServiceClient>(http_client, url, auth_params);
     odata_service_client->SetODataVersionDirectly(ODataVersion::V4);
     return odata_service_client;

@@ -137,10 +137,10 @@ class Runner:
         try:
             env = dict(os.environ)
             env["HOME"] = tmp_dir
-            # DuckDB 2.0's CLI switches to an "agent mode" output format when AI_AGENT is
-            # set and stdout is not a terminal; the parsing here expects plain -list output.
+            # DuckDB 2.0's CLI switches to an "agent mode" output format when it recognises an
+            # agent and stdout is not a terminal; the parsing here expects plain -list output.
             # (-no-agent would do the same but is rejected by 1.x CLIs.)
-            env.pop("AI_AGENT", None)
+            env["DUCKDB_AGENT_MODE"] = "0"
             # Keep snippet runs out of the product telemetry.
             env["DATAZOO_DISABLE_TELEMETRY"] = "1"
             full_sql = self.preamble + "SET erpl_telemetry_enabled = false;\n" + sql_text

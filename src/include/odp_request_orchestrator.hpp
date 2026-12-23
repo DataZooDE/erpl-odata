@@ -2,7 +2,7 @@
 
 #include "odp_http_request_factory.hpp"
 #include "odata_client.hpp"
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_send.hpp"
 #include "tracing.hpp"
 #include <chrono>
 #include <functional>
@@ -98,7 +98,7 @@ public:
         std::chrono::milliseconds max_total_wait{std::chrono::minutes(10)};
     };
 
-    /// Injection seam for the wait between re-polls. Defaults to `std::this_thread::sleep_for`.
+    /// Injection seam for the wait between re-polls. Defaults to SleepInQuery.
     /// Tests substitute a recording no-op so that they exercise the retry arithmetic without
     /// actually sleeping.
     using SleepFunction = std::function<void(std::chrono::milliseconds)>;
@@ -175,7 +175,7 @@ public:
      *
      * Server-supplied next/delta links are followed with the caller's bearer
      * token; a link pointing elsewhere must not carry it (#101). This mirrors
-     * the cross-origin rule HttpClient already applies to redirects.
+     * the cross-origin rule HttpSender already applies to redirects.
      */
     static bool IsSameOrigin(const std::string& reference_url, const std::string& candidate_url);
 
@@ -225,7 +225,7 @@ public:
 private:
     // Core components
     std::unique_ptr<OdpHttpRequestFactory> http_factory_;
-    std::shared_ptr<HttpClient> http_client_;
+    std::shared_ptr<HttpSender> http_client_;
     std::shared_ptr<HttpAuthParams> auth_params_;
     uint32_t default_page_size_;
     // Origin of the service this orchestrator was pointed at; every

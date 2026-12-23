@@ -1,4 +1,5 @@
 #include "graph_excel_client.hpp"
+#include "http_send.hpp"
 #include "graph_client.hpp"
 #include "tracing.hpp"
 #include "yyjson.hpp"
@@ -331,7 +332,7 @@ std::vector<std::string> GraphExcelClient::GetTableColumnsByPath(const std::stri
 // Extract the workbook-session-id from a createSession response JSON
 
 SessionPollPolicy::SessionPollPolicy()
-    : sleep_for([](std::chrono::milliseconds duration) { std::this_thread::sleep_for(duration); }),
+    : sleep_for([](std::chrono::milliseconds duration) { SleepInQuery(duration); }),
       now([] { return std::chrono::steady_clock::now(); }) {
 }
 

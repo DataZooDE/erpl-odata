@@ -9,7 +9,7 @@
 
 #include "odata_test_server.hpp"
 #include "odp_request_orchestrator.hpp"
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_types.hpp"
 
 #include <chrono>
 #include <string>

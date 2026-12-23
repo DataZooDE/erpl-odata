@@ -1,4 +1,5 @@
 #include "graph_excel_copy.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "graph_excel_client.hpp"
 #include "graph_excel_secret.hpp"
@@ -219,14 +220,14 @@ static void ExcelTableCopyFinalize(
 
 void RegisterExcelTableCopyFunction(duckdb::ExtensionLoader &loader) {
     CopyFunction fn("graph_excel_table");
-    fn.copy_to_bind              = ExcelTableCopyBind;
-    fn.copy_to_initialize_global = ExcelTableCopyInitializeGlobal;
-    fn.copy_to_initialize_local  = ExcelTableCopyInitializeLocal;
-    fn.copy_to_sink              = ExcelTableCopySink;
+    fn.copy_to_bind              = InQuery<&ExcelTableCopyBind>;
+    fn.copy_to_initialize_global = InQuery<&ExcelTableCopyInitializeGlobal>;
+    fn.copy_to_initialize_local  = InQuery<&ExcelTableCopyInitializeLocal>;
+    fn.copy_to_sink              = InQuery<&ExcelTableCopySink>;
     // DuckDB 2.0 requires a combine callback for parallel COPY even though
     // this writer accumulates no thread-local state to combine.
-    fn.copy_to_combine           = ExcelTableCopyCombine;
-    fn.copy_to_finalize          = ExcelTableCopyFinalize;
+    fn.copy_to_combine           = InQuery<&ExcelTableCopyCombine>;
+    fn.copy_to_finalize          = InQuery<&ExcelTableCopyFinalize>;
     fn.extension                 = "xlsx";
 
     loader.RegisterFunction(std::move(fn));

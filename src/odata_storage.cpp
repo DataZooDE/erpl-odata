@@ -1,4 +1,5 @@
 #include "duckdb_argument_helper.hpp"
+#include "http_send.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "odata_storage.hpp"
 #include "odata_catalog.hpp"
@@ -46,7 +47,7 @@ static duckdb::unique_ptr<duckdb::TransactionManager> ODataCreateTransactionMana
 
 ODataStorageExtension::ODataStorageExtension()
 { 
-    attach = ODataAttach;
+    attach = InQuery<&ODataAttach>;
 	create_transaction_manager = ODataCreateTransactionManager;
 }
 

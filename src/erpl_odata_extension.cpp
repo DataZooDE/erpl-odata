@@ -9,7 +9,7 @@
 #include "duckdb/main/extension_callback_manager.hpp"
 
 #include "erpl_odata_extension.hpp"
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_send.hpp"
 #include "web_functions.hpp"
 #include "secret_functions.hpp"
 #include "odata_attach_functions.hpp"
@@ -117,7 +117,7 @@ static void OnCaCertFile(ClientContext &context, SetScope scope, Value &paramete
             throw InvalidInputException("erpl_ca_cert_file: no such file '%s'", ca_cert_file);
         }
     }
-    erpl_web::HttpTlsPolicy::SetTrustedCaCertFile(ca_cert_file);
+    erpl_web::TlsSettings::SetCaCertFile(ca_cert_file);
 }
 
 // Deliberately verbose: this is the one knob that turns off transport authentication,
@@ -129,7 +129,7 @@ static void OnUnsafeDisableServerCertVerification(ClientContext &context, SetSco
     auto value_upper = StringUtil::Upper(value);
 
     if (value_upper.empty() || value_upper == "FALSE" || value_upper == "OFF") {
-        erpl_web::HttpTlsPolicy::SetServerCertVerificationEnabled(true);
+        erpl_web::TlsSettings::SetVerifyServer(true);
         return;
     }
 
@@ -142,7 +142,7 @@ static void OnUnsafeDisableServerCertVerification(ClientContext &context, SetSco
             "set erpl_ca_cert_file to the PEM bundle of the issuing CA instead.");
     }
 
-    erpl_web::HttpTlsPolicy::SetServerCertVerificationEnabled(false);
+    erpl_web::TlsSettings::SetVerifyServer(false);
 }
 
 // Gates the verbatim-URL hatches for the services whose OAuth token audience is fixed

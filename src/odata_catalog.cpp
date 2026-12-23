@@ -6,7 +6,7 @@
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/parser/column_definition.hpp"
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_send.hpp"
 #include "odata_attach_functions.hpp"
 #include "erpl_odata_banner.hpp"
 
@@ -67,6 +67,7 @@ void ODataSchemaEntry::Alter(duckdb::CatalogTransaction transaction, duckdb::Alt
 }
 
 void ODataSchemaEntry::Scan(duckdb::ClientContext &context, duckdb::CatalogType type, const std::function<void(duckdb::CatalogEntry &)> &callback) {
+    QueryScope query(context);
     if (type == duckdb::CatalogType::TABLE_ENTRY) {
         std::lock_guard<std::mutex> lock(tables_mutex);
         if (!tables_loaded) {
@@ -97,6 +98,7 @@ void ODataSchemaEntry::DropEntry(duckdb::ClientContext &context, duckdb::DropInf
 }
 
 duckdb::optional_ptr<duckdb::CatalogEntry> ODataSchemaEntry::GetEntry(duckdb::CatalogTransaction transaction, duckdb::CatalogType type, const std::string &name) {
+    QueryScope query(transaction);
     if (type == duckdb::CatalogType::TABLE_ENTRY) {
         std::lock_guard<std::mutex> lock(tables_mutex);
         if (!tables_loaded) {
@@ -112,6 +114,7 @@ duckdb::optional_ptr<duckdb::CatalogEntry> ODataSchemaEntry::GetEntry(duckdb::Ca
 }
 
 duckdb::optional_ptr<duckdb::CatalogEntry> ODataSchemaEntry::LookupEntry(duckdb::CatalogTransaction transaction, const duckdb::EntryLookupInfo &lookup_info) {
+    QueryScope query(transaction);
     if (lookup_info.GetCatalogType() == duckdb::CatalogType::TABLE_ENTRY) {
         std::lock_guard<std::mutex> lock(tables_mutex);
         if (!tables_loaded) {
@@ -193,6 +196,7 @@ duckdb::unique_ptr<duckdb::BaseStatistics> ODataTableEntry::GetStatistics(duckdb
 }
 
 duckdb::TableFunction ODataTableEntry::GetScanFunction(duckdb::ClientContext &context, duckdb::unique_ptr<duckdb::FunctionData> &bind_data) {
+    QueryScope query(context);
     // Create a custom TableFunction for this OData table
     auto &odata_catalog = static_cast<ODataCatalog&>(catalog);
     
@@ -213,7 +217,7 @@ duckdb::TableFunction ODataTableEntry::GetScanFunction(duckdb::ClientContext &co
     bind_data = std::move(odata_bind_data);
     
     // Create and return a TableFunction with OData scan capabilities
-    duckdb::TableFunction table_function("odata_table_scan", {}, DATAZOO_GUARD(ERPL_ODATA_BANNER, ODataReadScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, ODataReadBind), ODataReadTableInitGlobalState);
+    duckdb::TableFunction table_function("odata_table_scan", {}, ERPL_CALLBACK(ODataReadScan), ERPL_CALLBACK(ODataReadBind), InQuery<&ODataReadTableInitGlobalState>);
     table_function.filter_pushdown = true;
     table_function.projection_pushdown = true;
     table_function.table_scan_progress = ODataReadTableProgress;
@@ -238,7 +242,7 @@ ODataCatalog::ODataCatalog(duckdb::AttachedDatabase &db,
                            std::shared_ptr<HttpAuthParams> auth_params, 
                            const std::string &ignore_pattern)
     : duckdb::Catalog(db), 
-      service_client(std::make_shared<HttpClient>(), HttpUrl(url), auth_params),
+      service_client(std::make_shared<HttpSender>(), HttpUrl(url), auth_params),
       ignore_pattern(ignore_pattern),
       path_(url) {
     

@@ -2,7 +2,7 @@
 #include "odata_read_functions.hpp"
 #include "odata_client.hpp"
 #include "odata_edm.hpp"
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_send.hpp"
 
 #include <cstdint>
 #include <string>
@@ -51,7 +51,7 @@ static std::shared_ptr<ODataEntitySetClient> MakeExtractorClient() {
     auto edmx = Edmx::FromXml(EXTRACTOR_EDM_XML);
     EdmCache::GetInstance().Set(EXTRACTOR_METADATA_URL, edmx);
 
-    auto http_client = std::make_shared<HttpClient>();
+    auto http_client = std::make_shared<HttpSender>();
     HttpUrl url(EXTRACTOR_URL);
     auto auth_params = std::make_shared<HttpAuthParams>();
     auto client = std::make_shared<ODataEntitySetClient>(http_client, url, auth_params);

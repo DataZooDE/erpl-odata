@@ -1,4 +1,5 @@
 #include "dataverse_secret.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "tracing.hpp"
 #include "duckdb/common/exception.hpp"
@@ -17,7 +18,7 @@ void CreateDataverseSecretFunctions::Register(duckdb::ExtensionLoader &loader) {
     secret_type.default_provider = "client_credentials";
 
     // Register the client_credentials provider
-    duckdb::CreateSecretFunction client_creds_function = {type, "client_credentials", CreateFromClientCredentials, {}};
+    duckdb::CreateSecretFunction client_creds_function = {type, "client_credentials", InQuery<&CreateFromClientCredentials>, {}};
     duckdb_compat::AddNamedParameter(client_creds_function, "tenant_id", duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR));
     duckdb_compat::AddNamedParameter(client_creds_function, "client_id", duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR));
     duckdb_compat::AddNamedParameter(client_creds_function, "client_secret", duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR));
@@ -26,7 +27,7 @@ void CreateDataverseSecretFunctions::Register(duckdb::ExtensionLoader &loader) {
     RegisterCommonSecretParameters(client_creds_function);
 
     // Register the config provider
-    duckdb::CreateSecretFunction config_function = {type, "config", CreateFromConfig, {}};
+    duckdb::CreateSecretFunction config_function = {type, "config", InQuery<&CreateFromConfig>, {}};
     duckdb_compat::AddNamedParameter(config_function, "tenant_id", duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR));
     duckdb_compat::AddNamedParameter(config_function, "client_id", duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR));
     duckdb_compat::AddNamedParameter(config_function, "client_secret", duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR));
@@ -212,14 +213,8 @@ DataverseAuthInfo ResolveDataverseAuth(
 
     // Get access token using Microsoft Entra token manager
     // The Dataverse secret has the same structure as Entra secret, so we can reuse the token manager
-    std::string access_token = MicrosoftEntraTokenManager::GetToken(context, kv_secret);
-
-    if (access_token.empty()) {
-        throw duckdb::InvalidInputException("Dataverse secret '" + secret_name + "' could not provide a valid access token.");
-    }
-
-    auto auth_params = std::make_shared<HttpAuthParams>();
-    auth_params->bearer_token = access_token;
+    auto auth_params = MicrosoftEntraTokenManager::Login(context, kv_secret);
+    const auto access_token = *auth_params->bearer_token;
 
     ERPL_TRACE_INFO("DATAVERSE_AUTH", "Successfully resolved Dataverse authentication for: " + environment_url);
     return DataverseAuthInfo{environment_url, access_token, auth_params};

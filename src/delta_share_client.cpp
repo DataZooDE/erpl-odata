@@ -164,10 +164,9 @@ DeltaShareClient::DeltaShareClient(ClientContext& context, const DeltaShareProfi
 
     ValidateProfile();
 
-    // Create HTTP client with 30-second default timeout
-    http_client_ = duckdb::make_shared_ptr<TimeoutHttpClient>(
-        std::chrono::milliseconds(30000)
-    );
+    HttpParams http_params;
+    http_params.deadline = 30000;
+    http_client_ = HttpSender(http_params);
 
     ERPL_TRACE_INFO("DELTA_SHARE", "Initialized Delta Sharing client: " + profile_.ToDebugString());
 }
@@ -236,7 +235,7 @@ DeltaShareResponse DeltaShareClient::ExecuteGet(const string& endpoint, const He
     request.headers = all_headers;
 
     try {
-        auto response = http_client_->SendRequest(request);
+        auto response = http_client_.SendRequest(request);
 
         if (!response) {
             throw std::runtime_error("No response received from server");
@@ -262,6 +261,7 @@ DeltaShareResponse DeltaShareClient::ExecutePost(const string& endpoint, const s
     ERPL_TRACE_DEBUG("DELTA_SHARE", "Request body: " + body);
 
     HttpRequest request(HttpMethod::POST, url, "application/json", body);
+    request.only_reads = true; // both POSTs of the protocol are queries
 
     // Add default headers
     auto all_headers = BuildHeaders();
@@ -271,7 +271,7 @@ DeltaShareResponse DeltaShareClient::ExecutePost(const string& endpoint, const s
     request.headers = all_headers;
 
     try {
-        auto response = http_client_->SendRequest(request);
+        auto response = http_client_.SendRequest(request);
 
         if (!response) {
             throw std::runtime_error("No response received from server");

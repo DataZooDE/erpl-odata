@@ -1,4 +1,5 @@
 #include "graph_outlook_functions.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "graph_outlook_client.hpp"
 #include "graph_client.hpp"
@@ -563,7 +564,7 @@ void GraphOutlookFunctions::Register(ExtensionLoader &loader) {
     ERPL_TRACE_INFO("GRAPH_OUTLOOK", "Registering Microsoft Graph Outlook functions");
 
     {
-        TableFunction fn("graph_calendars", {}, DATAZOO_GUARD(ERPL_ODATA_BANNER, CalendarsScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, CalendarsBind));
+        TableFunction fn("graph_calendars", {}, ERPL_CALLBACK(CalendarsScan), ERPL_CALLBACK(CalendarsBind));
         fn.init_global = GraphPagedScanState::Init;
         duckdb_compat::AddNamedParameter(fn, "user", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(fn, "secret", LogicalType::VARCHAR);
@@ -585,7 +586,7 @@ void GraphOutlookFunctions::Register(ExtensionLoader &loader) {
         loader.RegisterFunction(std::move(info));
     }
     {
-        TableFunction fn("graph_calendar_events", {}, DATAZOO_GUARD(ERPL_ODATA_BANNER, CalendarEventsScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, CalendarEventsBind));
+        TableFunction fn("graph_calendar_events", {}, ERPL_CALLBACK(CalendarEventsScan), ERPL_CALLBACK(CalendarEventsBind));
         fn.init_global = GraphPagedScanState::Init;
         duckdb_compat::AddNamedParameter(fn, "user", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(fn, "calendar_id", LogicalType::VARCHAR);
@@ -613,7 +614,7 @@ void GraphOutlookFunctions::Register(ExtensionLoader &loader) {
         loader.RegisterFunction(std::move(info));
     }
     {
-        TableFunction fn("graph_contacts", {}, DATAZOO_GUARD(ERPL_ODATA_BANNER, ContactsScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, ContactsBind));
+        TableFunction fn("graph_contacts", {}, ERPL_CALLBACK(ContactsScan), ERPL_CALLBACK(ContactsBind));
         fn.init_global = GraphPagedScanState::Init;
         duckdb_compat::AddNamedParameter(fn, "user", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(fn, "secret", LogicalType::VARCHAR);
@@ -635,7 +636,7 @@ void GraphOutlookFunctions::Register(ExtensionLoader &loader) {
         loader.RegisterFunction(std::move(info));
     }
     {
-        TableFunction fn("graph_outlook_mail_folders", {}, DATAZOO_GUARD(ERPL_ODATA_BANNER, MailFoldersScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, MailFoldersBind));
+        TableFunction fn("graph_outlook_mail_folders", {}, ERPL_CALLBACK(MailFoldersScan), ERPL_CALLBACK(MailFoldersBind));
         fn.init_global = GraphPagedScanState::Init;
         duckdb_compat::AddNamedParameter(fn, "user", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(fn, "secret", LogicalType::VARCHAR);
@@ -657,7 +658,7 @@ void GraphOutlookFunctions::Register(ExtensionLoader &loader) {
         loader.RegisterFunction(std::move(info));
     }
     {
-        TableFunction fn("graph_outlook_emails", {}, DATAZOO_GUARD(ERPL_ODATA_BANNER, MessagesScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, MessagesBind));
+        TableFunction fn("graph_outlook_emails", {}, ERPL_CALLBACK(MessagesScan), ERPL_CALLBACK(MessagesBind));
         fn.init_global = GraphPagedScanState::Init;
         duckdb_compat::AddNamedParameter(fn, "user", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(fn, "folder", LogicalType::VARCHAR);

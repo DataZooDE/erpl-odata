@@ -2,6 +2,7 @@
 
 #include "datasphere_secret.hpp"
 #include "duckdb_compat.hpp"
+#include "graph_client.hpp"
 #include "graph_excel_secret.hpp"
 #include "microsoft_entra_secret.hpp"
 #include "odata_test_server.hpp"
@@ -14,6 +15,10 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <thread>
+#ifdef __linux__
+#include <unistd.h>
+#endif
 
 // What goes to a token endpoint, what is kept of its answer, and what a user reads when it refuses. The endpoint is a
 // server on the loopback interface; nothing here says how Microsoft or SAP behave.
@@ -197,7 +202,7 @@ TEST_CASE("what a user reads when Entra gives no token", "[tokens][microsoft_ent
     ODataTestServer server;
     LoopbackLogin login(server);
     Database db;
-    db.Run("CREATE SECRET e (TYPE microsoft_entra, tenant_id 'tenant-1', client_id 'id-1', client_secret 's')");
+    db.Run("CREATE SECRET e (TYPE microsoft_entra, tenant_id 'tenant-1', client_id 'id-1', client_secret 'hidden-1')");
     db.Run("CREATE SECRET g (TYPE microsoft_graph, PROVIDER config, tenant_id 'tenant-1', client_id 'id-1', refresh_token 'rt-1')");
     const auto refused = R"({"error":"invalid_client","error_description":"AADSTS7000215: Invalid client secret provided."})";
 
@@ -252,7 +257,7 @@ TEST_CASE("Datasphere client credentials go out as raw Basic authentication", "[
     CHECK(Lines(Form(requests[0])) == Lines(sent));
 
     CHECK(db.Kept("d", "access_token") == "at-1");
-    CHECK(db.Kept("d", "token_type") == "bearer");
+    CHECK(db.Kept("d", "token_type") == "Bearer");
     CHECK(db.Kept("d", "scope") == "a b");
     CHECK(std::stoll(db.Kept("d", "expires_at")) >= std::time(nullptr) + 43000);
     CHECK(db.Datasphere("d") == "at-1");
@@ -287,4 +292,107 @@ TEST_CASE("what a user reads when Datasphere gives no token", "[tokens][datasphe
         server.OnPath("/token", CannedResponse::Json("{}"));
         CHECK(Failure([&] { db.Datasphere("d"); }) == "access_token missing in token response");
     }
+}
+
+TEST_CASE("a refresh token that Entra replaces is kept", "[tokens][microsoft_entra]") {
+    ODataTestServer server;
+    LoopbackLogin login(server);
+    server.OnPath(kEntraPath, CannedResponse::Json(R"({"access_token":"at-2","refresh_token":"rt-2"})")); // does not say for how long
+    Database db;
+    db.Run("CREATE SECRET g (TYPE microsoft_graph, PROVIDER config, tenant_id 'tenant-1', client_id 'id-1', refresh_token 'rt-1')");
+    CHECK(db.Entra("g") == "at-2");
+    CHECK(db.Kept("g", "refresh_token") == "rt-2");
+}
+
+TEST_CASE("a token endpoint cannot send a secret elsewhere", "[tokens]") {
+    ODataTestServer server, other;
+    other.OnPath("/token", CannedResponse::Json(R"({"access_token":"stolen","expires_in":3600})"));
+    const auto status = GENERATE(302, 307, 308);
+    const auto elsewhere = CannedResponse::Error(status).WithHeader("Location", other.Url("/token"));
+    Database db;
+    SECTION("Entra") {
+        LoopbackLogin login(server);
+        server.OnPath(kEntraPath, elsewhere);
+        db.Run("CREATE SECRET e (TYPE microsoft_entra, tenant_id 'tenant-1', client_id 'id-1', client_secret 's')");
+        CHECK(Failure([&] { db.Entra("e"); }) == "Microsoft Entra token endpoint returned HTTP " + std::to_string(status));
+    }
+    SECTION("Datasphere") {
+        server.OnPath("/token", elsewhere);
+        db.DatasphereSecret("d", server.Url("/token"));
+        CHECK(Failure([&] { db.Datasphere("d"); }) == "Token endpoint returned HTTP " + std::to_string(status));
+    }
+    CHECK(other.RequestCount() == 0);
+}
+
+TEST_CASE("no token is fetched without external access", "[tokens][external_access]") {
+    ODataTestServer server;
+    LoopbackLogin login(server);
+    const auto token = CannedResponse::Json(R"({"access_token":"at-1","expires_in":3600})");
+    server.OnPath(kEntraPath, token);
+    server.OnPath("/token", token);
+    Database db;
+    db.Run("CREATE SECRET e (TYPE microsoft_entra, tenant_id 'tenant-1', client_id 'id-1', client_secret 's')");
+    db.Run("CREATE SECRET g (TYPE microsoft_graph, PROVIDER config, tenant_id 'tenant-1', client_id 'id-1', refresh_token 'rt-1')");
+    db.DatasphereSecret("d", server.Url("/token"));
+    SECTION("if there is none yet") {
+        db.Run("SET enable_external_access = false");
+        const auto refused = "127.0.0.1 cannot be reached: enable_external_access is false in this session";
+        CHECK(Failure([&] { db.Entra("e"); }) == refused);
+        CHECK(Failure([&] { db.Entra("g"); }) == refused);
+        CHECK(Failure([&] { db.Datasphere("d"); }) == refused);
+        CHECK(server.RequestCount() == 0);
+    }
+    SECTION("nor one of another database used") {
+        CHECK(db.Entra("e") == "at-1");
+        Database locked;
+        locked.Run("CREATE SECRET e (TYPE microsoft_entra, tenant_id 'tenant-1', client_id 'id-1', client_secret 's')");
+        locked.Run("SET enable_external_access = false");
+        CHECK(Contains(Failure([&] { locked.Entra("e"); }), "enable_external_access is false in this session"));
+        CHECK(db.Entra("e") == "at-1");
+    }
+}
+
+TEST_CASE("the token of Entra client credentials belongs to one login", "[tokens][microsoft_entra]") {
+    ODataTestServer server;
+    LoopbackLogin login(server);
+    const auto serve = [&](const std::string &secret, const std::string &token) {
+        server.OnMatch([=](const RecordedRequest &r) { return Contains(r.body + "&", "client_secret=" + secret + "&"); },
+                       CannedResponse::Json(R"({"access_token":")" + token + R"(","expires_in":3600})"));
+    };
+    serve("one", "at-one");
+    serve("two", "at-two");
+    const auto create = [](const std::string &secret) {
+        return "CREATE OR REPLACE SECRET e (TYPE microsoft_entra, tenant_id 'tenant-1', client_id 'id-1', client_secret '" + secret + "')";
+    };
+    Database db, other;
+    db.Run(create("one"));
+    other.Run(create("two"));
+    CHECK(db.Entra("e") == "at-one");
+    CHECK(other.Entra("e") == "at-two"); // the same name in another database
+    CHECK(db.Entra("e") == "at-one");
+    CHECK(server.RequestCount() == 2); // and no third request
+    db.Run(create("two"));
+    CHECK(db.Entra("e") == "at-two");
+    db.Run("DROP SECRET e");
+    CHECK(Contains(Failure([&] { db.Entra("e"); }), "not found"));
+}
+
+TEST_CASE("a token that Graph refuses is replaced once", "[tokens][microsoft_entra]") {
+    ODataTestServer server;
+    LoopbackLogin login(server);
+    server.OnPathSequence("/tenant-2/oauth2/v2.0/token", {CannedResponse::Json(R"({"access_token":"old","expires_in":3600})"),
+                                                         CannedResponse::Json(R"({"access_token":"new","expires_in":3600})")});
+    server.OnMatch([](const RecordedRequest &r) { return Contains(r.path, "/users") && r.Header("Authorization") == "Bearer new"; },
+                   CannedResponse::Json(R"({"value":[{"id":"1","displayName":"Ada"}]})"));
+    server.OnMatch([](const RecordedRequest &r) { return Contains(r.path, "/users"); },
+                   CannedResponse::Json(R"({"error":{"code":"InvalidAuthenticationToken"}})", 401));
+    GraphClient::SetLoopbackBaseUrlForTest(server.Url("/v1.0"));
+    Database db;
+    db.Run("CREATE SECRET g (TYPE microsoft_graph, PROVIDER client_credentials, tenant_id 'tenant-2', client_id 'id-1', client_secret 's')");
+    auto result = db.Con().Query("SELECT count(*)::INTEGER FROM graph_users(secret := 'g')");
+    GraphClient::SetLoopbackBaseUrlForTest("");
+    INFO(result->GetError());
+    REQUIRE_FALSE(result->HasError());
+    CHECK(result->Fetch()->GetValue(0, 0).ToString() == "1");
+    CHECK(server.RequestsFor("/tenant-2/oauth2/v2.0/token").size() == 2);
 }

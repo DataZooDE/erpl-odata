@@ -30,7 +30,7 @@
 
 #include "odata_catalog.hpp"
 #include "odata_client.hpp"
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_types.hpp"
 
 #include <unordered_map>
 #include <mutex>

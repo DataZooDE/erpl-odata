@@ -1,6 +1,6 @@
 #pragma once
 
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_types.hpp"
 #include "graph_client.hpp"
 #include <chrono>
 #include <functional>

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_send.hpp"
 #include "yyjson.hpp"
 #include <map>
 #include <memory>
@@ -79,7 +79,7 @@ public:
 
     static std::string BaseUrl();
 #ifdef ERPL_ODATA_TEST_SEAMS
-    // C++ loopback tests only. Accepts 127.0.0.1 HTTP URLs; empty restores Graph.
+    // C++ loopback tests only. Accepts URLs on 127.0.0.1; empty restores Graph.
     static void SetLoopbackBaseUrlForTest(const std::string &url);
 #endif
     static std::string UrlEncode(const std::string &value, bool preserve_slashes = false);
@@ -95,7 +95,7 @@ public:
 
 private:
     std::shared_ptr<HttpAuthParams> auth_params;
-    std::shared_ptr<HttpClient> http_client;
+    std::shared_ptr<HttpSender> http_client;
     std::string trace_component;
 };
 

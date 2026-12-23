@@ -1,7 +1,7 @@
 #pragma once
 
 #include "duckdb/main/secret/secret_manager.hpp"
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_types.hpp"
 #include <chrono>
 #include <optional>
 
@@ -53,11 +53,8 @@ public:
     // Get token from secret (with automatic refresh if needed)
     static std::string GetToken(duckdb::ClientContext &context, const duckdb::KeyValueSecret *kv_secret);
 
-    // Refresh tokens and update secret
-    static void RefreshTokens(duckdb::ClientContext &context, const duckdb::KeyValueSecret *kv_secret);
-
-    // Check if token is valid
-    static bool IsTokenValid(const duckdb::KeyValueSecret *kv_secret);
+    // The same as a login for requests. The token of client credentials is replaced when a server refuses it.
+    static std::shared_ptr<HttpAuthParams> Login(duckdb::ClientContext &context, const duckdb::KeyValueSecret *kv_secret);
 
     // Get token URL for a tenant
     static std::string GetTokenUrl(const std::string &tenant_id);
@@ -71,14 +68,6 @@ public:
 #endif
 
 private:
-    // Token acquisition methods
-    static std::string AcquireTokenWithClientCredentials(
-        const std::string &tenant_id,
-        const std::string &client_id,
-        const std::string &client_secret,
-        const std::string &scope
-    );
-
     // Helper functions
     static bool HasValidCachedToken(const duckdb::KeyValueSecret *kv_secret);
     static std::string GetCachedToken(const duckdb::KeyValueSecret *kv_secret);
@@ -88,7 +77,7 @@ private:
         duckdb::ClientContext &context,
         const duckdb::KeyValueSecret *kv_secret,
         const std::string &access_token,
-        int expires_in,
+        int64_t expires_in,
         const std::string &refresh_token
     );
 };

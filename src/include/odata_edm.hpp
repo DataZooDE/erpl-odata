@@ -4,7 +4,7 @@
 #include "duckdb.hpp"
 #include "tracing.hpp"
 #include "tinyxml2.h"
-#include "datazoo/oauth2/odata_version.hpp"
+#include "odata_version.hpp"
 #include <string>
 #include <vector>
 #include <map>

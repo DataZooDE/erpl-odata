@@ -1,4 +1,5 @@
 #include "delta_share_scan.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "odata_url_helpers.hpp"
 
@@ -478,10 +479,10 @@ TableFunctionSet CreateDeltaShareScanFunction() {
     // - Scan phase: atomic lock-free work distribution via file index
     TableFunction scan_function(
         {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR},
-        DeltaShareScan,
-        DeltaShareScanBind,
-        DeltaShareScanInitGlobal,  // InitGlobal: metadata + file list
-        DeltaShareScanInitLocal);  // InitLocal: per-thread HTTP client
+        InQuery<&DeltaShareScan>,
+        InQuery<&DeltaShareScanBind>,
+        InQuery<&DeltaShareScanInitGlobal>,  // InitGlobal: metadata + file list
+        InQuery<&DeltaShareScanInitLocal>);  // InitLocal: per-thread HTTP client
 
     function_set.AddFunction(scan_function);
 

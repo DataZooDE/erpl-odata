@@ -1,7 +1,7 @@
 #include "duckdb/function/table_function.hpp"
 #include "duckdb_compat/filter.hpp"
 
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_types.hpp"
 #include "odata_edm.hpp"
 #include "odata_expand_parser.hpp"
 #include "odata_read_functions.hpp"

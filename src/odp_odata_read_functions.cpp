@@ -1,4 +1,5 @@
 #include "odp_odata_read_functions.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "odp_odata_read_bind_data.hpp"
 #include "odata_read_functions.hpp"
@@ -206,9 +207,9 @@ duckdb::TableFunctionSet CreateOdpODataReadFunction() {
     // Main function: odp_odata_read(entity_set_url)
     duckdb::TableFunction odp_read_function(
         {duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR)},  // entity_set_url parameter
-        OdpODataReadScan, 
-        OdpODataReadBind,
-        OdpODataReadInitGlobalState
+        InQuery<&OdpODataReadScan>,
+        InQuery<&OdpODataReadBind>,
+        InQuery<&OdpODataReadInitGlobalState>
     );
     
     // Projection is pushed down and genuinely honoured: the column selection is stored on

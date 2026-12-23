@@ -1,4 +1,5 @@
 #include "dataverse_functions.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "dataverse_secret.hpp"
 #include "dataverse_client.hpp"
@@ -89,7 +90,7 @@ static void CrmShowEntitiesScan(ClientContext &context, TableFunctionInput &data
 TableFunctionSet CreateCrmShowEntitiesFunction() {
     TableFunctionSet set("crm_show_entities");
 
-    TableFunction func({}, DATAZOO_GUARD(ERPL_ODATA_BANNER, CrmShowEntitiesScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, CrmShowEntitiesBind), CrmShowEntitiesInitGlobalState);
+    TableFunction func({}, ERPL_CALLBACK(CrmShowEntitiesScan), ERPL_CALLBACK(CrmShowEntitiesBind), InQuery<&CrmShowEntitiesInitGlobalState>);
     duckdb_compat::AddNamedParameter(func, "secret", LogicalType::VARCHAR);
 
     set.AddFunction(func);
@@ -233,7 +234,7 @@ static void CrmDescribeScan(ClientContext &context, TableFunctionInput &data, Da
 TableFunctionSet CreateCrmDescribeFunction() {
     TableFunctionSet set("crm_describe");
 
-    TableFunction func({LogicalType::VARCHAR}, DATAZOO_GUARD(ERPL_ODATA_BANNER, CrmDescribeScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, CrmDescribeBind), CrmDescribeInitGlobalState);
+    TableFunction func({LogicalType::VARCHAR}, ERPL_CALLBACK(CrmDescribeScan), ERPL_CALLBACK(CrmDescribeBind), InQuery<&CrmDescribeInitGlobalState>);
     duckdb_compat::AddNamedParameter(func, "secret", LogicalType::VARCHAR);
 
     set.AddFunction(func);
@@ -360,7 +361,7 @@ static double CrmReadProgress(ClientContext &context, const FunctionData *bind_d
 TableFunctionSet CreateCrmReadFunction() {
     TableFunctionSet set("crm_read");
 
-    TableFunction func({LogicalType::VARCHAR}, DATAZOO_GUARD(ERPL_ODATA_BANNER, CrmReadScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, CrmReadBind), CrmReadInitGlobalState);
+    TableFunction func({LogicalType::VARCHAR}, ERPL_CALLBACK(CrmReadScan), ERPL_CALLBACK(CrmReadBind), InQuery<&CrmReadInitGlobalState>);
     duckdb_compat::AddNamedParameter(func, "secret", LogicalType::VARCHAR);
     duckdb_compat::AddNamedParameter(func, "expand", LogicalType::VARCHAR);
 

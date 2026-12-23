@@ -4,7 +4,7 @@
 #include <limits>
 #include "duckdb/function/table_function.hpp"
 
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_send.hpp"
 #include "odata_edm.hpp"
 #include "odata_expand_parser.hpp"
 #include "odata_read_functions.hpp"
@@ -325,7 +325,7 @@ ODataReadBind(ClientContext &context, TableFunctionBindInput &input,
 TableFunctionSet CreateODataReadFunction() {
     TableFunctionSet function_set("odata_read");
     
-    TableFunction read_entity_set({LogicalTypeId::VARCHAR}, DATAZOO_GUARD(ERPL_ODATA_BANNER, ODataReadScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, ODataReadBind), ODataReadTableInitGlobalState);
+    TableFunction read_entity_set({LogicalTypeId::VARCHAR}, ERPL_CALLBACK(ODataReadScan), ERPL_CALLBACK(ODataReadBind), InQuery<&ODataReadTableInitGlobalState>);
     read_entity_set.filter_pushdown = true;
     read_entity_set.projection_pushdown = true;
     read_entity_set.table_scan_progress = ODataReadTableProgress;

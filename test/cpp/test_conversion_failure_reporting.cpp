@@ -15,7 +15,7 @@ namespace {
 // metadata - type resolution falls back and we override the type explicitly.
 std::shared_ptr<ODataEntitySetClient> MakeOfflineEntitySetClient()
 {
-    auto http_client = std::make_shared<HttpClient>();
+    auto http_client = std::make_shared<HttpSender>();
     auto client = std::make_shared<ODataEntitySetClient>(
         http_client, HttpUrl("http://127.0.0.1:1/service/Things"), nullptr);
     client->SetODataVersionDirectly(ODataVersion::V4);

@@ -3,7 +3,7 @@
 #include "odata_edm.hpp"
 #include "odata_read_functions.hpp"
 #include "odata_url_helpers.hpp"
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_send.hpp"
 #include "tracing.hpp"
 #include "duckdb/common/exception.hpp"
 #include "erpl_odata_banner.hpp"
@@ -19,6 +19,7 @@ BcTableEntry::BcTableEntry(duckdb::Catalog &catalog, duckdb::SchemaCatalogEntry 
 }
 
 duckdb::TableFunction BcTableEntry::GetScanFunction(duckdb::ClientContext &context, duckdb::unique_ptr<duckdb::FunctionData> &bind_data) {
+    QueryScope query(context);
     auto &bc_catalog = catalog.Cast<BcCatalog>();
 
     auto entity_url = bc_catalog.CompanyUrl() + "/" + name;
@@ -29,7 +30,7 @@ duckdb::TableFunction BcTableEntry::GetScanFunction(duckdb::ClientContext &conte
 
     HttpParams http_params;
     http_params.url_encode = false;
-    auto http_client = std::make_shared<HttpClient>(http_params);
+    auto http_client = std::make_shared<HttpSender>(http_params);
     HttpUrl es_url(entity_url);
     ODataUrlCodec::ensureJsonFormat(es_url);
     auto odata_client = std::make_shared<ODataEntitySetClient>(http_client, es_url, auth_params);
@@ -45,7 +46,7 @@ duckdb::TableFunction BcTableEntry::GetScanFunction(duckdb::ClientContext &conte
     odata_bind->GetResultTypes();
     bind_data = std::move(odata_bind);
 
-    duckdb::TableFunction table_function("odata_table_scan", {}, DATAZOO_GUARD(ERPL_ODATA_BANNER, ODataReadScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, ODataReadBind), ODataReadTableInitGlobalState);
+    duckdb::TableFunction table_function("odata_table_scan", {}, ERPL_CALLBACK(ODataReadScan), ERPL_CALLBACK(ODataReadBind), InQuery<&ODataReadTableInitGlobalState>);
     table_function.filter_pushdown = true;
     table_function.filter_prune = true;
     table_function.projection_pushdown = true;
@@ -104,6 +105,7 @@ void BcSchemaEntry::LoadTables() {
 }
 
 optional_ptr<CatalogEntry> BcSchemaEntry::GetEntry(CatalogTransaction transaction, CatalogType type, const string &entry_name) {
+    QueryScope query(transaction);
     if (type != CatalogType::TABLE_ENTRY) {
         return nullptr;
     }
@@ -120,6 +122,7 @@ optional_ptr<CatalogEntry> BcSchemaEntry::GetEntry(CatalogTransaction transactio
 }
 
 optional_ptr<CatalogEntry> BcSchemaEntry::LookupEntry(CatalogTransaction transaction, const EntryLookupInfo &lookup_info) {
+    QueryScope query(transaction);
     if (lookup_info.GetCatalogType() != CatalogType::TABLE_ENTRY) {
         return nullptr;
     }
@@ -127,6 +130,7 @@ optional_ptr<CatalogEntry> BcSchemaEntry::LookupEntry(CatalogTransaction transac
 }
 
 void BcSchemaEntry::Scan(ClientContext &context, CatalogType type, const std::function<void(CatalogEntry &)> &callback) {
+    QueryScope query(context);
     if (type != CatalogType::TABLE_ENTRY) {
         return;
     }
@@ -217,7 +221,7 @@ BcCatalog::BcCatalog(duckdb::AttachedDatabase &db,
                      const std::string &company_url,
                      std::shared_ptr<HttpAuthParams> auth_params)
     : duckdb::Catalog(db),
-      service_client_(std::make_shared<HttpClient>(), HttpUrl(base_url), auth_params),
+      service_client_(std::make_shared<HttpSender>(), HttpUrl(base_url), auth_params),
       company_url_(company_url),
       metadata_url_(base_url + "/$metadata"),
       path_(base_url) {

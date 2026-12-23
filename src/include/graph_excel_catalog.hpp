@@ -27,7 +27,7 @@
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/storage/database_size.hpp"
 
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_types.hpp"
 
 #include <string>
 #include <vector>

@@ -1,6 +1,7 @@
 #include "graph_excel_secret.hpp"
 #include "duckdb_compat.hpp"
-#include "datazoo/oauth2/oauth2_flow_v2.hpp"
+#include "http_send.hpp"
+#include "oauth_tokens.hpp"
 #include "tracing.hpp"
 #include "duckdb/common/exception.hpp"
 #include <chrono>
@@ -19,7 +20,7 @@ void CreateGraphSecretFunctions::Register(duckdb::ExtensionLoader &loader) {
     secret_type.default_provider = "client_credentials";
 
     // Register the client_credentials provider
-    duckdb::CreateSecretFunction client_creds_function = {type, "client_credentials", CreateFromClientCredentials, {}};
+    duckdb::CreateSecretFunction client_creds_function = {type, "client_credentials", InQuery<&CreateFromClientCredentials>, {}};
     duckdb_compat::AddNamedParameter(client_creds_function, "tenant_id", duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR));
     duckdb_compat::AddNamedParameter(client_creds_function, "client_id", duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR));
     duckdb_compat::AddNamedParameter(client_creds_function, "client_secret", duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR));
@@ -27,7 +28,7 @@ void CreateGraphSecretFunctions::Register(duckdb::ExtensionLoader &loader) {
     RegisterCommonSecretParameters(client_creds_function);
 
     // Register the config provider
-    duckdb::CreateSecretFunction config_function = {type, "config", CreateFromConfig, {}};
+    duckdb::CreateSecretFunction config_function = {type, "config", InQuery<&CreateFromConfig>, {}};
     duckdb_compat::AddNamedParameter(config_function, "tenant_id", duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR));
     duckdb_compat::AddNamedParameter(config_function, "client_id", duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR));
     duckdb_compat::AddNamedParameter(config_function, "client_secret", duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR));
@@ -38,7 +39,7 @@ void CreateGraphSecretFunctions::Register(duckdb::ExtensionLoader &loader) {
     RegisterCommonSecretParameters(config_function);
 
     // Register the authorization_code provider (interactive browser login)
-    duckdb::CreateSecretFunction auth_code_function = {type, "authorization_code", CreateFromAuthorizationCode, {}};
+    duckdb::CreateSecretFunction auth_code_function = {type, "authorization_code", InQuery<&CreateFromAuthorizationCode>, {}};
     duckdb_compat::AddNamedParameter(auth_code_function, "tenant_id", duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR));
     duckdb_compat::AddNamedParameter(auth_code_function, "client_id", duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR));
     duckdb_compat::AddNamedParameter(auth_code_function, "client_secret", duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR));
@@ -190,24 +191,17 @@ duckdb::unique_ptr<duckdb::BaseSecret> CreateGraphSecretFunctions::CreateFromAut
     ERPL_TRACE_DEBUG("GRAPH_SECRET", "Authorization URL: " + auth_url);
     ERPL_TRACE_DEBUG("GRAPH_SECRET", "Token URL: " + token_url);
 
-    // Configure OAuth2 flow with custom Microsoft URLs
-    OAuth2Config config;
-    config.client_id = client_id;
-    config.client_secret = client_secret;  // Optional for public clients, required for confidential clients
-    config.scope = scopes;
-    config.redirect_uri = redirect_uri;
-    config.authorization_flow = GrantType::authorization_code;
-    config.custom_client = true;  // Use port 8080 and include client credentials in token exchange
-    config.custom_auth_url = auth_url;
-    config.custom_token_url = token_url;
-
-    // Execute interactive OAuth2 flow (opens browser)
-    OAuth2FlowV2 oauth2_flow;
-    OAuth2Tokens tokens = oauth2_flow.ExecuteFlow(config);
-
-    if (tokens.access_token.empty()) {
-        throw duckdb::InvalidInputException("Failed to acquire access token via interactive login");
-    }
+    erpl_odata::TokenSite site;
+    site.provider.name = "Microsoft Entra";
+    site.provider.authorization_url = auth_url;
+    site.provider.token_url = token_url;
+    site.client.id = client_id;
+    site.client.secret = client_secret; // Optional for public clients, required for confidential clients
+    site.client.scope = scopes;
+    site.endpoint = "Microsoft Entra token endpoint";
+    site.not_json = "Failed to parse Microsoft Entra token response";
+    site.no_token = "access_token missing in Microsoft Entra token response";
+    const auto tokens = erpl_odata::LogInWithBrowser(site, redirect_uri, 8080);
 
     ERPL_TRACE_INFO("GRAPH_SECRET", "Successfully acquired tokens via interactive login");
 
@@ -225,9 +219,7 @@ duckdb::unique_ptr<duckdb::BaseSecret> CreateGraphSecretFunctions::CreateFromAut
     }
 
     // Store expiration as Unix timestamp
-    if (tokens.expires_after > 0) {
-        result->secret_map["expires_at"] = duckdb::Value(std::to_string(tokens.expires_after));
-    }
+    result->secret_map["expires_at"] = duckdb::Value(std::to_string(std::time(nullptr) + tokens.expires_in));
 
     // Store grant type for token refresh
     result->secret_map["grant_type"] = duckdb::Value("authorization_code");
@@ -299,14 +291,8 @@ GraphAuthInfo ResolveGraphAuth(
 
     // Get access token using Microsoft Entra token manager
     // The Graph secret has the same structure as Entra secret, so we can reuse the token manager
-    std::string access_token = MicrosoftEntraTokenManager::GetToken(context, kv_secret);
-
-    if (access_token.empty()) {
-        throw duckdb::InvalidInputException("Microsoft Graph secret '" + secret_name + "' could not provide a valid access token.");
-    }
-
-    auto auth_params = std::make_shared<HttpAuthParams>();
-    auth_params->bearer_token = access_token;
+    auto auth_params = MicrosoftEntraTokenManager::Login(context, kv_secret);
+    const auto access_token = *auth_params->bearer_token;
 
     ERPL_TRACE_INFO("GRAPH_AUTH", "Successfully resolved Microsoft Graph authentication");
     return GraphAuthInfo{access_token, auth_params};

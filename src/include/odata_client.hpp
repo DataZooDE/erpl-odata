@@ -9,7 +9,7 @@
 #include <thread>
 #include <type_traits>
 
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_send.hpp"
 #include "odata_edm.hpp"
 #include "odata_content.hpp"
 #include "tracing.hpp"
@@ -31,7 +31,7 @@ inline bool ShouldRetryStatus(int32_t status_code)
 }
 
 // Extracted from the request paths so the "transport failed, no response at all" branch stays
-// reachable in unit tests: the concrete HttpClient offers no virtual seam to inject a
+// reachable in unit tests: the concrete HttpSender offers no virtual seam to inject a
 // null-returning stub through.
 inline void ThrowIfNoResponse(const HttpResponse* http_response, const std::string& request_url)
 {
@@ -143,7 +143,7 @@ uint32_t ValidateMaxPageSizeParameter(const duckdb::Value& value);
 template <typename TResponse>
 class ODataClient {
 public:    
-    ODataClient(std::shared_ptr<HttpClient> http_client, const HttpUrl& url, std::shared_ptr<HttpAuthParams> auth_params)
+    ODataClient(std::shared_ptr<HttpSender> http_client, const HttpUrl& url, std::shared_ptr<HttpAuthParams> auth_params)
         : http_client(http_client)
         , url(url) 
         , service_origin_url(url)
@@ -157,7 +157,7 @@ public:
     // named. Deriving the trusted origin from that would let a hostile @odata.nextLink
     // become the credentialed origin at the next re-mint, quietly restoring #183 with no
     // visible edit to the guard. Pass the origin explicitly instead (GitHub #189).
-    ODataClient(std::shared_ptr<HttpClient> http_client, const HttpUrl& url,
+    ODataClient(std::shared_ptr<HttpSender> http_client, const HttpUrl& url,
                 const HttpUrl& service_origin, std::shared_ptr<HttpAuthParams> auth_params)
         : http_client(http_client)
         , url(url)
@@ -238,7 +238,7 @@ public:
         current_response = std::move(response);
     }
 
-    std::shared_ptr<HttpClient> GetHttpClient() const { return http_client; }
+    std::shared_ptr<HttpSender> GetHttpClient() const { return http_client; }
     std::shared_ptr<HttpAuthParams> AuthParams() const { return auth_params; }
 
     // Server-driven paging follows whatever @odata.nextLink / __next the service
@@ -276,7 +276,7 @@ protected:
     // retention: every page body of every scan held for 30s, unbounded. The one case where
     // the key did match was the same page URL under two different credentials, which served
     // one caller's rows to another.
-    std::shared_ptr<HttpClient> http_client;
+    std::shared_ptr<HttpSender> http_client;
     // The pagination cursor. Server-driven paging assigns the service-supplied
     // @odata.nextLink / __next to this, so it is NOT a trustworthy identity for the
     // service: after page one it is whatever the last response asked us to fetch.
@@ -425,7 +425,6 @@ protected:
 
         // Ensure metadata Accept is XML and request is not kept-alive (ICM 400s observed otherwise)
         metadata_request.headers["Accept"] = "application/xml";
-        metadata_request.headers["Connection"] = "close";
         
         // The SERVICE chooses this URL, through @odata.context, so it must clear the same
         // wire-safety bar as a nextLink before it is sent. The check covers everything
@@ -527,7 +526,8 @@ protected:
             //  - any other 4xx (401/403/...): the server answered deliberately. Repeating it cannot
             //    help and does harm - every retried 401 increments the SAP failed-logon counter.
             const bool no_response = (metadata_response == nullptr);
-            const bool is_transient = no_response || ShouldRetryStatus(metadata_response->Code());
+            // A 502 has been repeated already, by the HTTP client.
+            const bool is_transient = no_response || (ShouldRetryStatus(metadata_response->Code()) && metadata_response->Code() != 502);
             const bool can_pop_path = !no_response && metadata_response->Code() == 404;
 
             if (!is_transient && !can_pop_path) {
@@ -543,7 +543,7 @@ protected:
             // Back off only when repeating the same request; a 404 fallback targets a different
             // URL, so there is nothing to wait for.
             if (is_transient) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(METADATA_RETRY_BASE_WAIT_MS * attempt));
+                SleepInQuery(std::chrono::milliseconds(METADATA_RETRY_BASE_WAIT_MS * attempt));
             }
 
             // A TRANSIENT failure repeats the same request - exactly what the comment above
@@ -566,8 +566,7 @@ protected:
             RequireSendableMetadataUrl(metadata_request.url, sanitized_raw);
             // Re-apply essential headers on each retry
             metadata_request.headers["Accept"] = "application/xml";
-            metadata_request.headers["Connection"] = "close";
-            ERPL_TRACE_DEBUG("ODATA_CLIENT", "Retrying metadata request with popped URL: " + current_svc_url.ToString());
+                ERPL_TRACE_DEBUG("ODATA_CLIENT", "Retrying metadata request with popped URL: " + current_svc_url.ToString());
             
             if (auth_params != nullptr) {
                 // Same rule as above: the retry URL is derived from service-supplied input.
@@ -617,13 +616,13 @@ protected:
 
 class ODataEntitySetClient : public ODataClient<ODataEntitySetResponse> {
 public:
-    ODataEntitySetClient(std::shared_ptr<HttpClient> http_client, const HttpUrl& url, const Edmx& edmx);
-    ODataEntitySetClient(std::shared_ptr<HttpClient> http_client, const HttpUrl& url);
-    ODataEntitySetClient(std::shared_ptr<HttpClient> http_client, const HttpUrl& url, const Edmx& edmx, std::shared_ptr<HttpAuthParams> auth_params);
-    ODataEntitySetClient(std::shared_ptr<HttpClient> http_client, const HttpUrl& url, std::shared_ptr<HttpAuthParams> auth_params);
+    ODataEntitySetClient(std::shared_ptr<HttpSender> http_client, const HttpUrl& url, const Edmx& edmx);
+    ODataEntitySetClient(std::shared_ptr<HttpSender> http_client, const HttpUrl& url);
+    ODataEntitySetClient(std::shared_ptr<HttpSender> http_client, const HttpUrl& url, const Edmx& edmx, std::shared_ptr<HttpAuthParams> auth_params);
+    ODataEntitySetClient(std::shared_ptr<HttpSender> http_client, const HttpUrl& url, std::shared_ptr<HttpAuthParams> auth_params);
     // Re-mint form: carries the trusted service origin explicitly rather than deriving it
     // from `url`, which at that point is the pagination cursor (GitHub #189).
-    ODataEntitySetClient(std::shared_ptr<HttpClient> http_client, const HttpUrl& url,
+    ODataEntitySetClient(std::shared_ptr<HttpSender> http_client, const HttpUrl& url,
                          const HttpUrl& service_origin, std::shared_ptr<HttpAuthParams> auth_params);
 
     virtual ~ODataEntitySetClient() = default;
@@ -675,8 +674,8 @@ private:
 
 class ODataServiceClient : public ODataClient<ODataServiceResponse> {
 public:
-    ODataServiceClient(std::shared_ptr<HttpClient> http_client, const HttpUrl& url);
-    ODataServiceClient(std::shared_ptr<HttpClient> http_client, const HttpUrl& url, std::shared_ptr<HttpAuthParams> auth_params);
+    ODataServiceClient(std::shared_ptr<HttpSender> http_client, const HttpUrl& url);
+    ODataServiceClient(std::shared_ptr<HttpSender> http_client, const HttpUrl& url, std::shared_ptr<HttpAuthParams> auth_params);
     
     std::shared_ptr<ODataServiceResponse> Get(bool get_next = false) override;
     std::string GetMetadataContextUrl() override;

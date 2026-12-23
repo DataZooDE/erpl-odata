@@ -2,7 +2,7 @@
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
 
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_send.hpp"
 #include "odata_edm.hpp"
 #include "odata_expand_parser.hpp"
 #include "odata_read_functions.hpp"
@@ -292,7 +292,7 @@ duckdb::unique_ptr<ODataReadBindData> ODataReadBindData::FromEntitySetRoot(
   // Create HTTP client with URL encoding disabled for OData (V2 & V4)
   HttpParams http_params;
   http_params.url_encode = false;
-  auto http_client = std::make_shared<HttpClient>(http_params);
+  auto http_client = std::make_shared<HttpSender>(http_params);
 
   // Ensure $format=json is present on the entity set URL; encode $filter via
   // ODataUrlCodec
@@ -440,7 +440,7 @@ duckdb::unique_ptr<ODataReadBindData> ODataReadBindData::FromServiceRoot(
   // project rows locally.
   HttpParams http_params;
   http_params.url_encode = false;
-  auto http_client = std::make_shared<HttpClient>(http_params);
+  auto http_client = std::make_shared<HttpSender>(http_params);
 
   HttpUrl svc_url(service_root_url);
   // Ensure JSON format for V2 roots
@@ -602,7 +602,7 @@ ODataReadBindData::FromServiceClient(std::shared_ptr<ODataServiceClient> client,
   // in service root mode
   HttpParams http_params;
   http_params.url_encode = false;
-  auto http_client = std::make_shared<HttpClient>(http_params);
+  auto http_client = std::make_shared<HttpSender>(http_params);
 
   // Use a dummy URL to avoid any metadata resolution attempts
   auto stub_client = std::make_shared<ODataEntitySetClient>(

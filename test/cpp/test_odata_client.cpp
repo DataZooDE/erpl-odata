@@ -13,7 +13,7 @@ TEST_CASE("Test ODataEntitySetClient Metadata initalization", "[odata_client]")
 
     // Mock test that doesn't depend on external services
     // This test verifies the basic structure without making HTTP calls
-    auto http_client = std::make_shared<HttpClient>();
+    auto http_client = std::make_shared<HttpSender>();
     auto url = HttpUrl("https://mock.odata.service/test");
     
     // Create a mock client - the actual metadata fetching will fail but we can test the structure
@@ -40,7 +40,7 @@ TEST_CASE("Test ODataEntitySetClient GetResultNames & GetResultTypes", "[odata_c
 {
     std::cout << std::endl;
 
-    auto http_client = std::make_shared<HttpClient>();
+    auto http_client = std::make_shared<HttpSender>();
     auto url = HttpUrl("https://mock.odata.service/test");
     
     ODataEntitySetClient client(http_client, url);
@@ -66,7 +66,7 @@ TEST_CASE("Test ODataEntitySetClient GetResultNames & GetResultTypes", "[odata_c
 TEST_CASE("Test ODataClient Get with get_next", "[odata_client]")
 {
     std::cout << std::endl;
-    auto http_client = std::make_shared<HttpClient>();
+    auto http_client = std::make_shared<HttpSender>();
     auto url = HttpUrl("https://mock.odata.service/test");
     
     ODataEntitySetClient client(http_client, url);
@@ -88,7 +88,7 @@ TEST_CASE("Test ODataClient Get with get_next", "[odata_client]")
 TEST_CASE("Test ODataEntitySetClient ToRows", "[odata_client]")
 {
     std::cout << std::endl;
-    auto http_client = std::make_shared<HttpClient>();
+    auto http_client = std::make_shared<HttpSender>();
     auto url = HttpUrl("https://mock.odata.service/test");
     
     ODataEntitySetClient client(http_client, url);
@@ -117,7 +117,7 @@ TEST_CASE("Test ODataServiceClient Get", "[odata_client]")
 {
     std::cout << std::endl;
 
-    auto http_client = std::make_shared<HttpClient>();
+    auto http_client = std::make_shared<HttpSender>();
     auto url = HttpUrl("https://services.odata.org/V4/Northwind/Northwind.svc");
     
     ODataServiceClient client(http_client, url);

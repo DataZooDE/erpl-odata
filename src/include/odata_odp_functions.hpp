@@ -4,10 +4,9 @@
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/function/function_set.hpp"
 #include "yyjson.hpp"
+#include "http_send.hpp"
 // Forward declarations
 namespace erpl_web {
-    class HttpClient;
-    class HttpAuthParams;
     class ODataEntitySetResponse;
 }
 #include <memory>
@@ -19,11 +18,11 @@ namespace erpl_web {
 // Bind data for SAP OData service discovery
 class SapODataShowBindData : public duckdb::TableFunctionData {
 public:
-    SapODataShowBindData(std::shared_ptr<HttpClient> http_client, 
+    SapODataShowBindData(std::shared_ptr<HttpSender> http_client, 
                          std::shared_ptr<HttpAuthParams> auth_params,
                          const std::string& base_url);
     
-    std::shared_ptr<HttpClient> http_client;
+    std::shared_ptr<HttpSender> http_client;
     std::shared_ptr<HttpAuthParams> auth_params;
     std::string base_url;
     
@@ -44,11 +43,11 @@ private:
 // Bind data for ODP service discovery
 class OdpODataShowBindData : public duckdb::TableFunctionData {
 public:
-    OdpODataShowBindData(std::shared_ptr<HttpClient> http_client, 
+    OdpODataShowBindData(std::shared_ptr<HttpSender> http_client, 
                          std::shared_ptr<HttpAuthParams> auth_params,
                          const std::string& base_url);
     
-    std::shared_ptr<HttpClient> http_client;
+    std::shared_ptr<HttpSender> http_client;
     std::shared_ptr<HttpAuthParams> auth_params;
     std::string base_url;
     

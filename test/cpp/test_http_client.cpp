@@ -5,8 +5,8 @@
 #include "test_helpers.hpp"
 #include "duckdb.hpp"
 
-#include "datazoo/oauth2/charset_converter.hpp"
-#include "datazoo/oauth2/http_client.hpp"
+#include "charset_converter.hpp"
+#include "http_send.hpp"
 #include "duckdb_argument_helper.hpp"
 
 using namespace erpl_web;
@@ -174,17 +174,9 @@ TEST_CASE("HttpMethod Tests", "[http_method]") {
     }
 }
 
-TEST_CASE("Test HTTP Request cache key", "[http_client]") {
-    HttpRequest request(HttpMethod::GET, "https://httpbun.com/get");
-    
-    auto k1 = request.ToCacheKey();
-    auto k2 = request.ToCacheKey();
-    REQUIRE(k1 == k2);
-}
-
 TEST_CASE("Test http HEAD", "[http_client]")
 {
-    HttpClient client;
+    HttpSender client;
 
     auto response = client.Head("https://google.com");
     REQUIRE(response->code == 200);
@@ -192,7 +184,7 @@ TEST_CASE("Test http HEAD", "[http_client]")
 
 TEST_CASE("Test http GET", "[http_client]")
 {
-    HttpClient client;
+    HttpSender client;
 
     auto response = client.Get("http://httpbun.com/get");
     REQUIRE(response->code == 200);
@@ -209,13 +201,13 @@ TEST_CASE("Test http GET", "[http_client]")
 
 TEST_CASE("Test http GET on google.com", "[http_client]")
 {
-	HttpClient client;
+	HttpSender client;
 
 	auto response = client.Get("https://google.com");
 	REQUIRE(response->code == 200);
 	REQUIRE(response->content_type == "text/html; charset=ISO-8859-1");
 
-	auto conv = CharsetConverter(response->content_type);
+	auto conv = erpl_odata::CharsetConverter(response->content_type);
 	auto val = conv.convert(response->content);
 
 	// Check if val starts with <!doctype html>
@@ -224,61 +216,11 @@ TEST_CASE("Test http GET on google.com", "[http_client]")
 
 TEST_CASE("Test http GET on erpl.io", "[http_client]")
 {
-	HttpClient client;
+	HttpSender client;
 
 	auto response = client.Get("https://erpl.io");
 	REQUIRE(response->code == 200);
 	REQUIRE(response->content_type == "text/html; charset=utf-8");
-}
-
-TEST_CASE("Test CachingHttpClient", "[http_client]") {
-    auto http_client = std::make_shared<HttpClient>();
-    CachingHttpClient caching_client(http_client, std::chrono::seconds(2));
-
-    SECTION("Test caching behavior") {
-        // First request should hit the network
-        auto response1 = caching_client.Get("https://httpbun.com/get");
-        REQUIRE(response1->code == 200);
-
-        // Second request should come from cache
-        auto response2 = caching_client.Get("https://httpbun.com/get");
-        REQUIRE(response2->code == 200);
-        REQUIRE(response2->content == response1->content);
-
-        // Wait for cache to expire
-        std::this_thread::sleep_for(std::chrono::seconds(3));
-
-        // Third request should hit the network again
-        auto response3 = caching_client.Get("https://httpbun.com/get");
-        REQUIRE(response3->code == 200);
-        // Content might be different since it's a new request
-    }
-
-    SECTION("Test different URLs are cached separately") {
-        auto response1 = caching_client.Get("https://httpbun.com/get");
-        auto response2 = caching_client.Get("https://httpbun.com/get?param=1");
-        
-        REQUIRE(response1->content != response2->content);
-    }
-
-    SECTION("Test IsInCache") {
-        auto request1 = HttpRequest(HttpMethod::GET, "https://httpbun.com/get?param=abc123");
-        auto request2 = HttpRequest(HttpMethod::GET, "https://httpbun.com/get?param=123abc");
-        
-        // Initially nothing should be in cache
-        REQUIRE_FALSE(caching_client.IsInCache(request1));
-        REQUIRE_FALSE(caching_client.IsInCache(request2));
-        
-        // Make a request - should add to cache
-        auto response1 = caching_client.SendRequest(request1);
-        //REQUIRE(response1->code == 200);
-        //REQUIRE(caching_client.IsInCache(request1));
-        //REQUIRE_FALSE(caching_client.IsInCache(request2));
-        
-        // Wait for cache to expire
-        //std::this_thread::sleep_for(std::chrono::seconds(3));
-       // REQUIRE_FALSE(caching_client.IsInCache(request1));
-    }
 }
 
 TEST_CASE("Test HttpAuthParams Authentication Precedence", "[http_auth]") {

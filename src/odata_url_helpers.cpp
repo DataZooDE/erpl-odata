@@ -25,7 +25,7 @@ std::string LowercaseAscii(const std::string &value)
 }  // namespace
 
 namespace {
-// Process-wide, like HttpTlsPolicy: this is a session knob, and the guard is called from
+// Process-wide, like TlsSettings: this is a session knob, and the guard is called from
 // deep inside URL construction where no ClientContext is in scope.
 std::atomic<bool> g_custom_service_urls_allowed{false};
 }  // namespace
@@ -170,10 +170,10 @@ void RequireSecureOrLoopbackUrl(const std::string &url, const std::string &what)
 
 
 
-std::shared_ptr<HttpClient> CreateODataHttpClient() {
+std::shared_ptr<HttpSender> CreateODataHttpClient() {
     HttpParams http_params;
     http_params.url_encode = false;
-    return std::make_shared<HttpClient>(http_params);
+    return std::make_shared<HttpSender>(http_params);
 }
 
 std::string ODataUrlResolver::resolveMetadataUrl(const HttpUrl &request_url,
@@ -545,13 +545,11 @@ static inline bool has_format_param(const std::string &query) {
 }
 
 std::string ODataUrlCodec::encodeQueryValue(const std::string &value) {
-    // DuckDB v1.5+: encode_query_component moved to top-level namespace
-    return duckdb_httplib_openssl::encode_query_component(value, false);
+    return erpl_odata::EncodeQueryPart(value, false);
 }
 
 std::string ODataUrlCodec::decodeQueryValue(const std::string &value) {
-    // DuckDB v1.5+: decode_query_component moved to top-level namespace
-    return duckdb_httplib_openssl::decode_query_component(value, false);
+    return erpl_odata::DecodeQueryPart(value, false);
 }
 
 void ODataUrlCodec::ensureJsonFormat(HttpUrl &url) {

@@ -1,4 +1,5 @@
 #include "sac_secret.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "tracing.hpp"
 
@@ -47,11 +48,11 @@ void CreateSacSecretFunctions::Register(duckdb::ExtensionLoader &loader) {
     // access_token: the caller already holds a token and passes it in. This is the only
     // provider that can currently produce a usable SAC secret - see the note on the
     // client_credentials gap in ResolveSacSecretData.
-    duckdb::CreateSecretFunction access_token_function = {type, "access_token", CreateFromAccessToken, {}};
+    duckdb::CreateSecretFunction access_token_function = {type, "access_token", InQuery<&CreateFromAccessToken>, {}};
     duckdb_compat::AddNamedParameter(access_token_function, "access_token", duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR));
     RegisterCommonSecretParameters(access_token_function);
 
-    duckdb::CreateSecretFunction config_function = {type, "config", CreateFromConfig, {}};
+    duckdb::CreateSecretFunction config_function = {type, "config", InQuery<&CreateFromConfig>, {}};
     duckdb_compat::AddNamedParameter(config_function, "access_token", duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR));
     duckdb_compat::AddNamedParameter(config_function, "client_id", duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR));
     duckdb_compat::AddNamedParameter(config_function, "client_secret", duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR));

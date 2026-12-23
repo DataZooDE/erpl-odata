@@ -1,6 +1,6 @@
 #include "catch.hpp"
 #include "odp_request_orchestrator.hpp"
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_types.hpp"
 #include <regex>
 
 using namespace erpl_web;

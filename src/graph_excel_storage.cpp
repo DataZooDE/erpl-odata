@@ -1,4 +1,5 @@
 #include "duckdb/parser/parsed_data/attach_info.hpp"
+#include "http_send.hpp"
 #include "graph_excel_storage.hpp"
 #include "graph_excel_catalog.hpp"
 #include "graph_excel_secret.hpp"
@@ -125,7 +126,7 @@ ExcelCreateTransactionManager(duckdb::optional_ptr<duckdb::StorageExtensionInfo>
 
 ExcelStorageExtension::ExcelStorageExtension()
 {
-	attach = ExcelAttach;
+	attach = InQuery<&ExcelAttach>;
 	create_transaction_manager = ExcelCreateTransactionManager;
 }
 

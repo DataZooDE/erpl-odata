@@ -1,4 +1,5 @@
 #include "duckdb_argument_helper.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/function/scalar/string_functions.hpp"
@@ -17,7 +18,7 @@ using duckdb::PostHogTelemetry;
 duckdb::unique_ptr<ODataAttachBindData> ODataAttachBindData::FromUrl(const std::string& url, 
                                                                      std::shared_ptr<HttpAuthParams> auth_params)
 {
-    auto http_client = std::make_shared<HttpClient>();
+    auto http_client = std::make_shared<HttpSender>();
     auto odata_client = std::make_shared<ODataServiceClient>(http_client, url, auth_params);
 
     return duckdb::make_uniq<ODataAttachBindData>(odata_client);
@@ -180,7 +181,7 @@ TableFunctionSet CreateODataAttachFunction()
 {
     TableFunctionSet function_set("odata_attach");
 
-    TableFunction attach_service_ignore_complex({LogicalType::VARCHAR}, DATAZOO_GUARD(ERPL_ODATA_BANNER, ODataAttachScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, ODataAttachBind));
+    TableFunction attach_service_ignore_complex({LogicalType::VARCHAR}, ERPL_CALLBACK(ODataAttachScan), ERPL_CALLBACK(ODataAttachBind));
     duckdb_compat::AddNamedParameter(attach_service_ignore_complex, "overwrite", LogicalTypeId::BOOLEAN);
     duckdb_compat::AddNamedParameter(attach_service_ignore_complex, "ignore", LogicalType::LIST(LogicalTypeId::VARCHAR));
     function_set.AddFunction(attach_service_ignore_complex);

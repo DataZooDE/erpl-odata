@@ -2,7 +2,7 @@
 
 #include "duckdb/main/secret/secret.hpp"
 #include "duckdb_compat.hpp"
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_types.hpp"
 
 #include <map>
 #include <string>

@@ -5,13 +5,19 @@
 #include "duckdb/function/function_set.hpp"
 #include "datasphere_client.hpp"
 #include "odata_read_functions.hpp"
-#include "datazoo/oauth2/oauth2_types.hpp"
+#include "http_types.hpp"
 #include <memory>
 #include <string>
 #include <vector>
 #include <optional>
 
 namespace erpl_web {
+
+// Which tenant a secret is for.
+struct DatasphereTenant {
+    std::string tenant_name;
+    std::string data_center;
+};
 
 
 
@@ -91,7 +97,7 @@ public:
     
     // Extended metadata methods
     std::vector<duckdb::Value> FetchAssetExtendedMetadata(duckdb::ClientContext &context, 
-                                                         const OAuth2Config &config,
+                                                         const DatasphereTenant &config,
                                                          const std::shared_ptr<HttpAuthParams> &auth_params);
     // `metadata_url` comes out of the catalog RESPONSE BODY, not from the caller, so the
     // credential decision is made against `service_origin` - the origin this client was
