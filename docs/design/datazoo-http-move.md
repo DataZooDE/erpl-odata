@@ -124,7 +124,9 @@ are read by DuckDB, not by this client.
 | `INSERT`, `UPDATE`, `DELETE ... RETURNING` on SharePoint, `INSERT ... RETURNING` on Excel | uninitialised memory | `RETURNING is not supported for ...`, before anything is written |
 | Delta Sharing lists | read only from `shares`, `schemas`, `tables`; the protocol's `items` gave no rows; one page | both, every page |
 | Delta Sharing answers that are cut off, or a web page | 0 rows, or some | an error |
-| Parameters of a Datasphere view with a space, `&`, `/`, `?`, `#` or `%` | a broken or another address | encoded |
+| Parameters of a Datasphere view with a space, `&`, `/`, `?`, `#` or `%` | a broken or another address | encoded. Who encoded them by hand must write them plainly now |
+| `$filter` or `$expand` with a filter in the address of `odata_read` | encoded twice as soon as columns were left out: HTTP 400 [M] | encoded once |
+| Such a `$filter` and a `WHERE` | (the same error; the `WHERE` would have been lost) | both hold |
 | New refresh token without `expires_in` (Entra) | lost | stored |
 | Prepared `http_get` that was redirected | the next execution asks the redirect's target directly [M] | starts at the given URL each time |
 

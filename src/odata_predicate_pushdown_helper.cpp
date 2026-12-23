@@ -101,8 +101,6 @@ std::optional<std::string> FormatODataLiteral(const duckdb::Value &value, ODataV
 } // namespace
 
 // Forward declarations for local sanitization helpers
-static void SanitizeFilterParam(std::map<std::string, std::string>& params);
-static void SanitizeExpandParam(std::map<std::string, std::string>& params);
 static void EnsureJsonFormat(std::map<std::string, std::string>& params);
 
 ODataPredicatePushdownHelper::ODataPredicatePushdownHelper(const std::vector<std::string> &all_column_names)
@@ -257,9 +255,6 @@ HttpUrl ODataPredicatePushdownHelper::ApplyFiltersToUrl(const HttpUrl &base_url)
     // Parse existing query parameters to avoid duplicates
     auto existing_params = ParseExistingQueryParameters(existing_query);
     
-    // Sanitize existing params from URL first (normalize and encode once)
-    SanitizeFilterParam(existing_params);
-    SanitizeExpandParam(existing_params);
     EnsureJsonFormat(existing_params);
 
     // Apply version-specific logic
@@ -328,27 +323,6 @@ std::map<std::string, std::string> ODataPredicatePushdownHelper::ParseExistingQu
     }
     
     return existing_params;
-}
-
-// Sanitize existing URL params: encode $filter exactly once, normalize $expand
-
-static void SanitizeFilterParam(std::map<std::string, std::string>& params) {
-    auto it = params.find("$filter");
-    if (it == params.end()) return;
-    const std::string &decoded = it->second; // already decoded by parser
-    if (decoded.empty()) return;
-    // Encode once using OData encoder
-    std::string encoded = ODataUrlCodec::encodeFilterExpression(decoded);
-    it->second = encoded;
-}
-
-static void SanitizeExpandParam(std::map<std::string, std::string>& params) {
-    auto it = params.find("$expand");
-    if (it == params.end()) return;
-    const std::string &decoded = it->second; // already decoded
-    if (decoded.empty()) return;
-    std::string normalized = ODataUrlCodec::normalizeAndSanitizeExpand(decoded);
-    it->second = normalized;
 }
 
 static void EnsureJsonFormat(std::map<std::string, std::string>& params) {
@@ -478,7 +452,6 @@ void ODataPredicatePushdownHelper::AugmentSelectClauseWithNavigationProperties(
 void ODataPredicatePushdownHelper::MergeParametersIntoQuery(std::map<std::string, std::string>& existing_params) {
     // Merge/overwrite parameters from our generated clauses into existing_params,
     // then rebuild the query string. This avoids duplicates (e.g., $top twice).
-    // For $filter: only set if not already present to avoid double-encoding after redirects.
     auto upsert_param = [&](const std::string &clause, bool overwrite_always) {
         if (clause.empty()) return;
         auto pos = clause.find('=');
@@ -495,8 +468,13 @@ void ODataPredicatePushdownHelper::MergeParametersIntoQuery(std::map<std::string
 
     // $select: overwrite to latest selection
     upsert_param(select_clause, true);
-    // $filter: do not overwrite an existing one (avoid double-encoding after redirects)
-    upsert_param(filter_clause, false);
+    // $filter: the caller's own and DuckDB's must both hold. DuckDB does not check again what it has pushed.
+    const auto own_filter = existing_params.find("$filter");
+    if (own_filter != existing_params.end() && !own_filter->second.empty() && !filter_clause.empty()) {
+        own_filter->second = "(" + own_filter->second + ") and (" + filter_clause.substr(filter_clause.find('=') + 1) + ")";
+    } else {
+        upsert_param(filter_clause, true);
+    }
     // $top/$skip: overwrite to latest, but only when every filter reached the server.
     // Pushing a row limit over a result the server did not filter returns too few rows.
     if (has_untranslated_filter) {
