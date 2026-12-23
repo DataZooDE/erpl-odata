@@ -126,7 +126,7 @@ are read by DuckDB, not by this client.
 |---|---|---|
 | Reads after 502 | returned at once [M: with POST] | up to 3 tries, then returned as before |
 | 408, 418 | 3 tries, then an error [M] | 1 try, the same error (question 2) |
-| `Retry-After` | ignored: 3 tries within 0.1 s [M] | waited for, up to 60 s each time. A 429 or 503 also pauses other requests to the same site |
+| `Retry-After` | ignored: 3 tries within 0.1 s [M] | waited for, up to 60 s each time. A 429 or 503 also pauses other requests of the same login to the same site |
 | Pauses between tries | 0, then 100 ms [M] | 100 ms, then 200 ms |
 | Connections | a new one for each request and redirect [M] | reused for reads |
 | Ctrl-C | waits for the request | ends a read at once; a write that has left is waited for. An Excel workbook session is still closed, for up to 10 s |
@@ -200,9 +200,20 @@ each site's governor gets a high ceiling once, and only a throttling site lowers
 8. **Prove**: all suites on 2.0.1 and 1.5.6, sanitizers, and time and memory of a large paged read with `test/perf/odata_page_*.py`,
    old against new.
 
+**Measured** on 2.0.1, plain HTTP over loopback, 200000 rows, 5 interleaved runs on a machine that was not idle; old / new:
+
+| Rows per page | Median time in s | Highest resident memory in MB |
+|---|---|---|
+| 100 | 3.68 / 3.48 | 123 / 162 |
+| 2000 | 2.09 / 2.09 | 155 / 191 |
+| 20000 | 2.22 / 2.21 | 314 / 379 |
+| 200000 | 3.24 / 3.08 | 1556 / 1583 |
+| `http_get`, 56 MB | 1.17 / 1.13 | 1486 / 1535 |
+
+The new client needs some 30 to 60 MB more. A single malloc arena does not change that; the cause is not known.
+
 **Risks**
 
-- The transport starts a thread per request. Its cost for many small pages is measured in step 8.
 - A connection that the server closed while it was idle. The library repeats reads and never uses such a connection for writes.
 - Windows and macOS are only built by CI, which does not run here.
 - The telemetry library has an httplib client of its own and also writes over TLS. It is not part of this move and could still raise
