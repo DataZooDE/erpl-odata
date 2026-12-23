@@ -1,6 +1,6 @@
 # Moving erpl-odata to datazoo-http
 
-Status: design, for review. No code has moved yet.
+Status: accepted. The questions of section 6 are decided.
 
 `datazoo-http` is the renamed `datazoo-oauth2`. This repository uses its old client (`erpl_web::HttpClient` and the old
 OAuth classes). This document says what depends on that client, what replaces it, and what a user will notice.
@@ -108,7 +108,7 @@ are read by DuckDB, not by this client.
 | POST, PUT, PATCH, DELETE after a time-out, broken connection, 408, 418, 503 or 504 | sent up to 3 times: possible duplicates [M: broken connection and each status, with POST] | sent once. Repeated only after 429 or if it never left |
 | Authorization code | the same: a code works once, so the repeat hides the real error | sent again only if the site cannot have seen it |
 | `headers := MAP{'Authorization': ...}` with trace level DEBUG | the token is in the trace [M] | `Bearer ***`; other headers by the known list of names |
-| `SET enable_external_access = false` | `http_get(..., auth := ...)` still sends [M] | permission error, for every function (question 1) |
+| `SET enable_external_access = false` | `http_get(..., auth := ...)` still sends [M] | **breaking:** every request of the extension is refused, tokens and browser logins too: `<host> cannot be reached: enable_external_access is false in this session` |
 | gzip answers | "Unsupported Content-Encoding error" after 3 requests [M] | requested and decoded |
 | `charset=ISO-8859-15` | read as ISO-8859-1, so `€` becomes `¤` [M] | `€` |
 | `charset=iso-8859-1`, the usual spelling | non-ASCII content arrives empty [M] | converted; charset names ignore case |
@@ -201,18 +201,19 @@ each site's governor gets a high ceiling once, and only a throttling site lowers
 - The telemetry library has an httplib client of its own and also writes over TLS. It is not part of this move and could still raise
   SIGPIPE.
 
-## 6. Open questions
+## 6. Decisions
 
-1. **`enable_external_access = false`:** refuse all requests of this extension? Recommended: yes. DuckDB users expect it. It breaks
-   setups that rely on the gap.
-2. **408 and 418:** stop repeating them? Recommended: yes. 418 means nothing here; a 408 is rare. The alternative is a library option.
-3. **A user's `Host`, `Connection`, `Content-Length` headers in `http_*`:** the library refuses them. Recommended: keep `Host` working
-   [M: works today] through a small library change, ignore `Connection` and `Content-Length`, which the transport decides.
-4. **Proxies:** leave them without effect? Recommended: yes, and add them later as a feature. Using `HTTPS_PROXY` now would silently
-   reroute existing setups.
-5. **ODP initial load:** it may be repeated after a time-out, as today. A repeat could open a second subscription in SAP; without it, a
-   slow first package fails at once. Recommended: keep. I cannot test it without an SAP system.
-6. **Datasphere refresh token:** use it before opening the browser again? Recommended: yes. The README promises it. If the site refuses
-   it, the browser opens as today.
-7. **Tests that use public servers:** up to 19 test files use `httpbin.org`, `services.odata.org` and other public sites. Recommended: point the
-   transport tests at the local server, leave the rest, and do not run those locally in step 8.
+1. **`enable_external_access = false` refuses every request of this extension**, tokens and browser logins included. There is no
+   setting that makes an exception. The error names the setting. This is a **breaking change** for setups that relied on the gap, and
+   the pull request has to list it as one.
+2. **408 and 418** are not repeated any more.
+3. **`Host`, `Connection`, `Content-Length` in `headers`:** `Host` keeps working. The connection, the certificate and the login still go
+   by the origin of the URL, and a redirect to another origin drops the header. `Connection` and `Content-Length` are ignored.
+4. **Proxies** stay without effect. `docs/TLS.md` says so.
+5. **ODP initial load:** still repeated after a time-out. A repeat could open a second subscription in SAP. **Untested**: that needs an
+   SAP system.
+6. **Datasphere refresh token:** used before the browser opens again. If it is refused, the browser opens as before.
+7. **Tests that use public servers:** transport tests use the local server. The others stay, and were not run for this move.
+
+**Rules for `QueryScope`.** It is per thread and nests. It is opened in every callback that can send (bind, init, scan, catalog entry
+points, secret creation), restores the outer one when it ends, also after an exception, and is never kept longer than the callback.
