@@ -308,6 +308,10 @@ duckdb::PhysicalOperator &BcCatalog::PlanUpdate(duckdb::ClientContext &, duckdb:
 duckdb::unique_ptr<duckdb::LogicalOperator> BcCatalog::BindCreateIndex(duckdb::Binder &, duckdb::CreateStatement &, duckdb::TableCatalogEntry &, duckdb::unique_ptr<duckdb::LogicalOperator>) {
     throw duckdb::NotImplementedException("CREATE INDEX is not supported on Business Central catalogs");
 }
+duckdb::unique_ptr<duckdb::LogicalOperator> BcCatalog::BindAlterAddIndex(duckdb::Binder &, duckdb::TableCatalogEntry &, duckdb::unique_ptr<duckdb::LogicalOperator>, duckdb::unique_ptr<duckdb::CreateIndexInfo>, duckdb::unique_ptr<duckdb::AlterTableInfo>) {
+    throw duckdb::NotImplementedException("ALTER TABLE ... ADD PRIMARY KEY or UNIQUE is not supported on Business Central catalogs");
+}
+
 void BcCatalog::DropSchema(duckdb::ClientContext &, duckdb::DropInfo &) {
     throw duckdb::NotImplementedException("DROP SCHEMA is not supported on Business Central catalogs");
 }

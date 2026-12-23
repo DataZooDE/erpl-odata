@@ -873,6 +873,10 @@ duckdb::unique_ptr<duckdb::LogicalOperator> SharePointCatalog::BindCreateIndex(d
 	throw duckdb::NotImplementedException("CREATE INDEX is not supported on SharePoint catalogs");
 }
 
+duckdb::unique_ptr<duckdb::LogicalOperator> SharePointCatalog::BindAlterAddIndex(duckdb::Binder &, duckdb::TableCatalogEntry &, duckdb::unique_ptr<duckdb::LogicalOperator>, duckdb::unique_ptr<duckdb::CreateIndexInfo>, duckdb::unique_ptr<duckdb::AlterTableInfo>) {
+	throw duckdb::NotImplementedException("ALTER TABLE ... ADD PRIMARY KEY or UNIQUE is not supported on SharePoint catalogs");
+}
+
 void SharePointCatalog::DropSchema(duckdb::ClientContext &context, duckdb::DropInfo &info) {
 	throw duckdb::NotImplementedException("DROP SCHEMA is not supported on SharePoint catalogs");
 }

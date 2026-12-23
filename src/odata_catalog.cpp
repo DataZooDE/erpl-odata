@@ -340,6 +340,10 @@ duckdb::unique_ptr<duckdb::LogicalOperator> ODataCatalog::BindCreateIndex(duckdb
     throw duckdb::NotImplementedException("CREATE INDEX is not supported on OData catalogs");
 }
 
+duckdb::unique_ptr<duckdb::LogicalOperator> ODataCatalog::BindAlterAddIndex(duckdb::Binder &, duckdb::TableCatalogEntry &, duckdb::unique_ptr<duckdb::LogicalOperator>, duckdb::unique_ptr<duckdb::CreateIndexInfo>, duckdb::unique_ptr<duckdb::AlterTableInfo>) {
+    throw duckdb::NotImplementedException("ALTER TABLE ... ADD PRIMARY KEY or UNIQUE is not supported on OData catalogs");
+}
+
 void ODataCatalog::DropSchema(duckdb::ClientContext &context, duckdb::DropInfo &info) {
     throw duckdb::NotImplementedException("DROP SCHEMA is not supported on OData catalogs");
 }

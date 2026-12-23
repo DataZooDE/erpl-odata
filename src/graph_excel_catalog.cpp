@@ -585,6 +585,10 @@ duckdb::unique_ptr<duckdb::LogicalOperator> ExcelCatalog::BindCreateIndex(duckdb
 	throw duckdb::NotImplementedException("CREATE INDEX is not supported on Excel workbook catalogs");
 }
 
+duckdb::unique_ptr<duckdb::LogicalOperator> ExcelCatalog::BindAlterAddIndex(duckdb::Binder &, duckdb::TableCatalogEntry &, duckdb::unique_ptr<duckdb::LogicalOperator>, duckdb::unique_ptr<duckdb::CreateIndexInfo>, duckdb::unique_ptr<duckdb::AlterTableInfo>) {
+	throw duckdb::NotImplementedException("ALTER TABLE ... ADD PRIMARY KEY or UNIQUE is not supported on Excel workbook catalogs");
+}
+
 void ExcelCatalog::DropSchema(duckdb::ClientContext &, duckdb::DropInfo &) {
 	throw duckdb::NotImplementedException("DROP SCHEMA is not supported on Excel workbook catalogs");
 }
