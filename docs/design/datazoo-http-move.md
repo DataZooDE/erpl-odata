@@ -200,17 +200,18 @@ each site's governor gets a high ceiling once, and only a throttling site lowers
 8. **Prove**: all suites on 2.0.1 and 1.5.6, sanitizers, and time and memory of a large paged read with `test/perf/odata_page_*.py`,
    old against new.
 
-**Measured** on 2.0.1, plain HTTP over loopback, 200000 rows, 5 interleaved runs on a machine that was not idle; old / new:
+**Measured** on 2.0.1, plain HTTP over loopback, 200000 rows, old and new in turn, on a machine that was not idle; medians, old / new:
 
-| Rows per page | Median time in s | Highest resident memory in MB |
+| Rows per page | Time in s (5 runs) | Highest resident memory in MB (runs) |
 |---|---|---|
-| 100 | 3.68 / 3.48 | 123 / 162 |
-| 2000 | 2.09 / 2.09 | 155 / 191 |
-| 20000 | 2.22 / 2.21 | 314 / 379 |
-| 200000 | 3.24 / 3.08 | 1556 / 1583 |
-| `http_get`, 56 MB | 1.17 / 1.13 | 1486 / 1535 |
+| 100 | 3.68 / 3.48 | 152 / 157 (24) |
+| 2000 | 2.09 / 2.09 | 106 / 114 (7) |
+| 20000 | 2.22 / 2.21 | 286 / 292 (7) |
+| 200000 | 3.24 / 3.08 | not measured again |
+| `http_get`, 56 MB | 1.17 / 1.13 | not measured again |
 
-The new client needs some 30 to 60 MB more. A single malloc arena does not change that; the cause is not known.
+The same scan varies by up to 100 MB from run to run, with the old client too, so single runs say little. Without the library's
+"the caller's thread allocates large bodies" the new client needed 334 MB with 20000 rows per page.
 
 **Risks**
 
