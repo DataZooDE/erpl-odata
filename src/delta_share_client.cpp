@@ -1,4 +1,5 @@
 #include "delta_share_client.hpp"
+#include "http_send.hpp"
 #include "odata_url_helpers.hpp"
 #include <set>
 #include "tracing.hpp"
@@ -300,42 +301,119 @@ void DeltaShareClient::HandleApiError(int32_t status_code, const string& error_b
     throw std::runtime_error(error_msg + ": " + error_body);
 }
 
-vector<DeltaShareInfo> DeltaShareClient::ListShares() {
-    ERPL_TRACE_DEBUG("DELTA_SHARE", "Listing shares from: " + profile_.endpoint);
+namespace {
+constexpr size_t MAX_LIST_PAGES = 10000;
 
-    DeltaShareResponse response = ExecuteGet("/shares");
+using JsonDoc = std::shared_ptr<yyjson_doc>;
 
-    if (response.http_status != 200) {
-        HandleApiError(response.http_status, response.content);
+JsonDoc ReadJson(const string &text) {
+    return JsonDoc(yyjson_read(text.c_str(), text.size(), 0), yyjson_doc_free);
+}
+
+// `text`: what came instead, such as the page of a login
+[[noreturn]] void ThrowNotTheProtocol(const string &expected, const string &text) {
+    throw duckdb::IOException("The Delta Sharing server did not answer with %s, but with %s", expected,
+                              text.empty() ? "nothing" : "'" + SummariseUrlForMessage(text) + "'");
+}
+
+string TextOf(yyjson_val *object, const char *name) {
+    auto value = yyjson_obj_get(object, name);
+    return value && yyjson_is_str(value) ? yyjson_get_str(value) : "";
+}
+
+// The objects of an answer with one on each line. Every line counts: one that is not complete means that data is missing.
+vector<JsonDoc> ReadLines(const string &content, const string &expected) {
+    vector<JsonDoc> lines;
+    std::istringstream in(content);
+    for (string line; std::getline(in, line);) {
+        if (line.find_first_not_of(" \t\r") == string::npos) {
+            continue;
+        }
+        auto doc = ReadJson(line);
+        if (!doc || !yyjson_is_obj(yyjson_doc_get_root(doc.get()))) {
+            ThrowNotTheProtocol(expected, line);
+        }
+        lines.push_back(std::move(doc));
     }
+    if (lines.empty()) {
+        ThrowNotTheProtocol(expected, content);
+    }
+    return lines;
+}
+} // namespace
 
-    return ParseSharesResponse(response.content);
+void DeltaShareClient::List(const string &endpoint, const string &what, const std::function<void(yyjson_val *item, const string &name)> &add) {
+    string page_token;
+    for (size_t page = 0;; page++) {
+        if (page >= MAX_LIST_PAGES) {
+            throw duckdb::IOException("The Delta Sharing server does not end its list of %s", what);
+        }
+        const auto response = ExecuteGet(endpoint + (page_token.empty() ? "" : "?pageToken=" + erpl_odata::EncodePathPart(page_token)));
+        if (response.http_status != 200) {
+            HandleApiError(response.http_status, response.content);
+        }
+        const auto doc = ReadJson(response.content);
+        const auto root = doc ? yyjson_doc_get_root(doc.get()) : nullptr;
+        if (!root || !yyjson_is_obj(root)) {
+            ThrowNotTheProtocol("a list of " + what, response.content);
+        }
+        // The protocol calls the list "items" and leaves it out if there are none. Some servers call it after what is in it.
+        auto items = yyjson_obj_get(root, "items");
+        if (yyjson_arr_size(items) == 0) {
+            items = yyjson_obj_get(root, what.c_str());
+        }
+        size_t idx, max;
+        yyjson_val *item;
+        yyjson_arr_foreach(items, idx, max, item) {
+            // One without a usable name is skipped, not shown with an empty one.
+            const auto name = TextOf(item, "name");
+            if (name.empty()) {
+                ERPL_TRACE_WARN("DELTA_SHARE", "Skipping an entry with no string 'name' in the list of " + what);
+                continue;
+            }
+            add(item, name);
+        }
+        page_token = TextOf(root, "nextPageToken");
+        if (page_token.empty()) {
+            return;
+        }
+    }
+}
+
+vector<DeltaShareInfo> DeltaShareClient::ListShares() {
+    vector<DeltaShareInfo> shares;
+    List("/shares", "shares", [&](yyjson_val *item, const string &name) {
+        DeltaShareInfo share;
+        share.name = name;
+        share.id = TextOf(item, "id");
+        shares.push_back(share);
+    });
+    return shares;
 }
 
 vector<DeltaSchemaInfo> DeltaShareClient::ListSchemas(const string& share) {
-    ERPL_TRACE_DEBUG("DELTA_SHARE", "Listing schemas for share: " + share);
-
-    string endpoint = "/shares/" + share + "/schemas";
-    DeltaShareResponse response = ExecuteGet(endpoint);
-
-    if (response.http_status != 200) {
-        HandleApiError(response.http_status, response.content);
-    }
-
-    return ParseSchemasResponse(response.content, share);
+    vector<DeltaSchemaInfo> schemas;
+    List("/shares/" + share + "/schemas", "schemas", [&](yyjson_val *, const string &name) {
+        DeltaSchemaInfo schema;
+        schema.share = share;
+        schema.name = name;
+        schemas.push_back(schema);
+    });
+    return schemas;
 }
 
 vector<DeltaTableInfo> DeltaShareClient::ListTables(const string& share, const string& schema) {
-    ERPL_TRACE_DEBUG("DELTA_SHARE", "Listing tables for share: " + share + ", schema: " + schema);
-
-    string endpoint = "/shares/" + share + "/schemas/" + schema + "/tables";
-    DeltaShareResponse response = ExecuteGet(endpoint);
-
-    if (response.http_status != 200) {
-        HandleApiError(response.http_status, response.content);
-    }
-
-    return ParseTablesResponse(response.content, share, schema);
+    vector<DeltaTableInfo> tables;
+    List("/shares/" + share + "/schemas/" + schema + "/tables", "tables", [&](yyjson_val *item, const string &name) {
+        DeltaTableInfo table;
+        table.share = share;
+        table.schema = schema;
+        table.name = name;
+        table.id = TextOf(item, "id");
+        table.description = TextOf(item, "description");
+        tables.push_back(table);
+    });
+    return tables;
 }
 
 DeltaTableMetadata DeltaShareClient::GetTableMetadata(const string& share, const string& schema, const string& table) {
@@ -493,306 +571,45 @@ DeltaFileReference DeltaShareClient::ParseFileReference(yyjson_val* file_obj) co
 // =====================================================================
 
 DeltaTableMetadata DeltaShareClient::ParseMetadataResponse(const string& ndjson_content) {
-    ERPL_TRACE_DEBUG("DELTA_SHARE", "Parsing metadata response");
-
+    const string expected = "the metadata of the table";
     DeltaTableMetadata metadata;
-
-    // Parse NDJSON: each line is a separate JSON object
-    // First line contains protocol info (shared token, delta protocol version, etc.)
-    // Subsequent lines contain metadata with schema
-
-    size_t pos = 0;
-    int line_num = 0;
-
-    while (pos < ndjson_content.length()) {
-        // Find the end of the current line
-        size_t line_end = ndjson_content.find('\n', pos);
-        if (line_end == string::npos) {
-            line_end = ndjson_content.length();
+    bool found = false;
+    for (const auto &line : ReadLines(ndjson_content, expected)) {
+        // The first line is about the protocol, the other one has the metadata.
+        const auto metadata_val = yyjson_obj_get(yyjson_doc_get_root(line.get()), "metaData");
+        if (!yyjson_is_obj(metadata_val)) {
+            continue;
         }
-
-        // Extract the line
-        string line = ndjson_content.substr(pos, line_end - pos);
-
-        // Skip empty lines
-        if (!line.empty() && line != "\r") {
-            // Remove trailing carriage return if present
-            if (!line.empty() && line.back() == '\r') {
-                line.pop_back();
+        found = true;
+        metadata.schema_json = TextOf(metadata_val, "schemaString"); // JSON in a string
+        size_t idx, max;
+        yyjson_val *column;
+        yyjson_arr_foreach(yyjson_obj_get(metadata_val, "partitionColumns"), idx, max, column) {
+            if (yyjson_is_str(column)) {
+                metadata.partition_columns.push_back(yyjson_get_str(column));
             }
-
-            ERPL_TRACE_DEBUG("DELTA_SHARE", "Parsing NDJSON line " + std::to_string(line_num) + ": " + line.substr(0, 50));
-
-            // Parse the JSON line
-            auto doc = std::shared_ptr<yyjson_doc>(
-                yyjson_read(line.c_str(), line.length(), 0),
-                yyjson_doc_free
-            );
-
-            if (doc) {
-                auto root = yyjson_doc_get_root(doc.get());
-
-                // Check if this is a protocol line
-                auto protocol_val = yyjson_obj_get(root, "protocol");
-                if (protocol_val) {
-                    // Protocol information line - extract version info if needed
-                    ERPL_TRACE_DEBUG("DELTA_SHARE", "Found protocol metadata line");
-                }
-
-                // Check if this is a metadata line (Delta Sharing uses camelCase "metaData")
-                auto metadata_val = yyjson_obj_get(root, "metaData");
-                if (metadata_val) {
-                    // Extract schema from metadata (stored as "schemaString" in Delta Sharing Protocol)
-                    auto schema_val = yyjson_obj_get(metadata_val, "schemaString");
-                    if (schema_val && yyjson_is_str(schema_val)) {
-                        // schemaString is already a JSON string, extract it directly
-                        metadata.schema_json = string(yyjson_get_str(schema_val));
-                        ERPL_TRACE_DEBUG("DELTA_SHARE", "Extracted schema: " + metadata.schema_json.substr(0, 100));
-                    }
-
-                    // Extract partition columns if present (also using camelCase)
-                    auto partition_cols_val = yyjson_obj_get(metadata_val, "partitionColumns");
-                    if (partition_cols_val && yyjson_is_arr(partition_cols_val)) {
-                        size_t idx, max;
-                        yyjson_val* col_item;
-                        yyjson_arr_foreach(partition_cols_val, idx, max, col_item) {
-                            if (yyjson_is_str(col_item)) {
-                                metadata.partition_columns.push_back(yyjson_get_str(col_item));
-                            }
-                        }
-                    }
-                }
-            } else {
-                ERPL_TRACE_WARN("DELTA_SHARE", "Failed to parse NDJSON line: " + line);
-            }
-
-            line_num++;
         }
-
-        pos = line_end + 1;
     }
-
-    ERPL_TRACE_INFO("DELTA_SHARE", "Parsed metadata response, schema length: " + std::to_string(metadata.schema_json.length()));
+    if (!found) {
+        ThrowNotTheProtocol(expected, ndjson_content);
+    }
     return metadata;
 }
 
 vector<DeltaFileReference> DeltaShareClient::ParseQueryResponse(const string& ndjson_content) {
-    ERPL_TRACE_DEBUG("DELTA_SHARE", "Parsing query response (NDJSON format)");
-
+    // {"protocol": ...}, {"metaData": ...}, then one line for each file: {"file": {"url": ..., "size": ..., "id": ...}} or {"add": ...}
     vector<DeltaFileReference> files;
-
-    // Parse NDJSON: each line is a separate JSON object
-    // Format of each line in the response:
-    // - Protocol line: {"protocol": {...}, "metadata": {...}}
-    // - File line: {"file": {...}} or {"add": {...}}
-    //   where file/add contains: {"url": "presigned_url", "size": 1024, "id": "file_id", ...}
-
-    size_t pos = 0;
-    int line_num = 0;
-
-    while (pos < ndjson_content.length()) {
-        // Find the end of the current line
-        size_t line_end = ndjson_content.find('\n', pos);
-        if (line_end == string::npos) {
-            line_end = ndjson_content.length();
-        }
-
-        // Extract the line
-        string line = ndjson_content.substr(pos, line_end - pos);
-
-        // Skip empty lines
-        if (!line.empty() && line != "\r") {
-            // Remove trailing carriage return if present
-            if (!line.empty() && line.back() == '\r') {
-                line.pop_back();
+    for (const auto &line : ReadLines(ndjson_content, "the files of the table")) {
+        const auto root = yyjson_doc_get_root(line.get());
+        for (const auto action : {"file", "add"}) {
+            const auto file = yyjson_obj_get(root, action);
+            if (yyjson_is_obj(file)) {
+                files.push_back(ParseFileReference(file));
             }
-
-            ERPL_TRACE_DEBUG("DELTA_SHARE", "Parsing NDJSON line " + std::to_string(line_num) + ": " + line.substr(0, 50));
-
-            // Parse the JSON line
-            auto doc = std::shared_ptr<yyjson_doc>(
-                yyjson_read(line.c_str(), line.length(), 0),
-                yyjson_doc_free
-            );
-
-            if (doc) {
-                auto root = yyjson_doc_get_root(doc.get());
-
-                // Check if this is a protocol/metadata line (skip for now)
-                auto protocol_val = yyjson_obj_get(root, "protocol");
-                if (protocol_val) {
-                    ERPL_TRACE_DEBUG("DELTA_SHARE", "Found protocol line in query response");
-                    line_num++;
-                    pos = line_end + 1;
-                    continue;
-                }
-
-                // Check if this is a file reference line (Delta format: {"file": {...}})
-                auto file_val = yyjson_obj_get(root, "file");
-                if (file_val && yyjson_is_obj(file_val)) {
-                    auto file_ref = ParseFileReference(file_val);
-                    files.push_back(file_ref);
-                    ERPL_TRACE_DEBUG("DELTA_SHARE", "Extracted file reference: " + file_ref.url.substr(0, 60) + "...");
-                }
-
-                // Check if this is an add action line (Delta format: {"add": {...}})
-                auto add_val = yyjson_obj_get(root, "add");
-                if (add_val && yyjson_is_obj(add_val)) {
-                    auto file_ref = ParseFileReference(add_val);
-                    files.push_back(file_ref);
-                    ERPL_TRACE_DEBUG("DELTA_SHARE", "Extracted add action file reference: " + file_ref.url.substr(0, 60) + "...");
-                }
-            } else {
-                ERPL_TRACE_WARN("DELTA_SHARE", "Failed to parse NDJSON line: " + line);
-            }
-
-            line_num++;
         }
-
-        pos = line_end + 1;
     }
-
     ERPL_TRACE_INFO("DELTA_SHARE", "Parsed query response, found " + std::to_string(files.size()) + " file references");
     return files;
-}
-
-vector<DeltaShareInfo> DeltaShareClient::ParseSharesResponse(const string& json_content) {
-    ERPL_TRACE_DEBUG("DELTA_SHARE", "Parsing shares response");
-
-    vector<DeltaShareInfo> shares;
-
-    auto doc = std::shared_ptr<yyjson_doc>(
-        yyjson_read(json_content.c_str(), json_content.size(), 0),
-        yyjson_doc_free
-    );
-
-    if (!doc) {
-        ERPL_TRACE_WARN("DELTA_SHARE", "Failed to parse JSON shares response");
-        return shares;
-    }
-
-    auto root = yyjson_doc_get_root(doc.get());
-    auto shares_arr = yyjson_obj_get(root, "shares");
-
-    if (shares_arr && yyjson_is_arr(shares_arr)) {
-        size_t idx, max;
-        yyjson_val* share_item;
-        yyjson_arr_foreach(shares_arr, idx, max, share_item) {
-            DeltaShareInfo share_info;
-
-            // A share with no usable name is SKIPPED, not emitted with an empty one. The
-            // schema parser in delta_share_scan.cpp already `continue`s past exactly this
-            // case, so that is the house rule; surfacing an empty-named row instead would
-            // let a malformed listing masquerade as a real share.
-            auto name_val = yyjson_obj_get(share_item, "name");
-            if (!name_val || !yyjson_is_str(name_val)) {
-                ERPL_TRACE_WARN("DELTA_SHARE", "Skipping a share entry with no string 'name'");
-                continue;
-            }
-            share_info.name = yyjson_get_str(name_val);
-
-            auto id_val = yyjson_obj_get(share_item, "id");
-            if (id_val && yyjson_is_str(id_val)) {
-                share_info.id = yyjson_get_str(id_val);
-            }
-
-            shares.push_back(share_info);
-        }
-    }
-
-    ERPL_TRACE_INFO("DELTA_SHARE", "Parsed " + std::to_string(shares.size()) + " shares");
-    return shares;
-}
-
-vector<DeltaSchemaInfo> DeltaShareClient::ParseSchemasResponse(const string& json_content, const string& share_name) {
-    ERPL_TRACE_DEBUG("DELTA_SHARE", "Parsing schemas response");
-
-    vector<DeltaSchemaInfo> schemas;
-
-    auto doc = std::shared_ptr<yyjson_doc>(
-        yyjson_read(json_content.c_str(), json_content.size(), 0),
-        yyjson_doc_free
-    );
-
-    if (!doc) {
-        ERPL_TRACE_WARN("DELTA_SHARE", "Failed to parse JSON schemas response");
-        return schemas;
-    }
-
-    auto root = yyjson_doc_get_root(doc.get());
-    auto schemas_arr = yyjson_obj_get(root, "schemas");
-
-    if (schemas_arr && yyjson_is_arr(schemas_arr)) {
-        size_t idx, max;
-        yyjson_val* schema_item;
-        yyjson_arr_foreach(schemas_arr, idx, max, schema_item) {
-            DeltaSchemaInfo schema_info;
-            schema_info.share = share_name;
-
-            auto name_val = yyjson_obj_get(schema_item, "name");
-            if (!name_val || !yyjson_is_str(name_val)) {
-                ERPL_TRACE_WARN("DELTA_SHARE", "Skipping a schema entry with no string 'name'");
-                continue;
-            }
-            schema_info.name = yyjson_get_str(name_val);
-
-            schemas.push_back(schema_info);
-        }
-    }
-
-    ERPL_TRACE_INFO("DELTA_SHARE", "Parsed " + std::to_string(schemas.size()) + " schemas");
-    return schemas;
-}
-
-vector<DeltaTableInfo> DeltaShareClient::ParseTablesResponse(const string& json_content, const string& share_name, const string& schema_name) {
-    ERPL_TRACE_DEBUG("DELTA_SHARE", "Parsing tables response");
-
-    vector<DeltaTableInfo> tables;
-
-    auto doc = std::shared_ptr<yyjson_doc>(
-        yyjson_read(json_content.c_str(), json_content.size(), 0),
-        yyjson_doc_free
-    );
-
-    if (!doc) {
-        ERPL_TRACE_WARN("DELTA_SHARE", "Failed to parse JSON tables response");
-        return tables;
-    }
-
-    auto root = yyjson_doc_get_root(doc.get());
-    auto tables_arr = yyjson_obj_get(root, "tables");
-
-    if (tables_arr && yyjson_is_arr(tables_arr)) {
-        size_t idx, max;
-        yyjson_val* table_item;
-        yyjson_arr_foreach(tables_arr, idx, max, table_item) {
-            DeltaTableInfo table_info;
-            table_info.share = share_name;
-            table_info.schema = schema_name;
-
-            auto name_val = yyjson_obj_get(table_item, "name");
-            if (!name_val || !yyjson_is_str(name_val)) {
-                ERPL_TRACE_WARN("DELTA_SHARE", "Skipping a table entry with no string 'name'");
-                continue;
-            }
-            table_info.name = yyjson_get_str(name_val);
-
-            auto id_val = yyjson_obj_get(table_item, "id");
-            if (id_val && yyjson_is_str(id_val)) {
-                table_info.id = yyjson_get_str(id_val);
-            }
-
-            auto desc_val = yyjson_obj_get(table_item, "description");
-            if (desc_val && yyjson_is_str(desc_val)) {
-                table_info.description = yyjson_get_str(desc_val);
-            }
-
-            tables.push_back(table_info);
-        }
-    }
-
-    ERPL_TRACE_INFO("DELTA_SHARE", "Parsed " + std::to_string(tables.size()) + " tables");
-    return tables;
 }
 
 // =====================================================================
