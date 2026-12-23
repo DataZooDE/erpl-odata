@@ -33,7 +33,7 @@ constexpr std::chrono::minutes TRANSPORT_AGE {5}; // a changed system trust stor
 constexpr size_t MAX_TRANSPORTS = 16;
 constexpr size_t MAX_ANSWER_BYTES = size_t(4) << 30; // the longest string of DuckDB
 constexpr std::chrono::seconds CLEAN_UP_TIME {10};
-constexpr uint32_t REQUESTS_AT_A_TIME = 1000;        // to one site: no limit until it throttles
+constexpr uint32_t REQUESTS_AT_A_TIME = 1000;        // of one login to one site: no limit until it throttles
 
 thread_local duckdb::ClientContext *current_query = nullptr;
 thread_local bool cleaning_up = false;
@@ -53,7 +53,7 @@ TlsSettings &Tls()
     return settings;
 }
 
-// What the requests of this process share: transports with their open connections, and one governor per site.
+// What the requests of this process share: transports with their open connections, and the governors.
 class Wire
 {
 public:
@@ -72,16 +72,7 @@ public:
         return *wire.load();
     }
 
-    std::shared_ptr<http::SharedGovernor> GovernorOf(const http::Origin &origin)
-    {
-        std::lock_guard<std::mutex> guard(lock);
-        auto &slot = governors[origin.Base()];
-        if (!slot) {
-            slot = std::make_shared<http::SharedGovernor>();
-            slot->governor.AddScan(REQUESTS_AT_A_TIME);
-        }
-        return slot;
-    }
+    http::Governors governors {REQUESTS_AT_A_TIME};
 
     // A pool of its own for each: a connection keeps the time-outs it was opened with.
     void TransportOf(const http::TransportConfig &config, Way &way)
@@ -119,7 +110,6 @@ private:
         http::TimePoint made;
     };
     std::mutex lock;
-    std::map<std::string, std::shared_ptr<http::SharedGovernor>> governors; // kept: a pause outlives the query that ran into it
     std::map<std::string, Entry> transports;
 };
 
@@ -149,6 +139,26 @@ std::string TrustedCertificates(std::string path)
     return pem;
 }
 
+std::string RequestIdentity(const std::string &login)
+{
+    datazoo::oauth2::LoginParts parts;
+    parts.provider = "request";
+    parts.login = login;
+    return LoginIdentity(parts);
+}
+
+// Whom a request is for: a hash of every header that carries a login, or empty.
+std::string LoginOf(const HttpRequest &request)
+{
+    std::string login;
+    for (const auto &header : request.headers) {
+        if (IsCredentialHeaderName(header.first)) {
+            login += ToLower(header.first) + ":" + header.second + "\n";
+        }
+    }
+    return login.empty() ? login : RequestIdentity(login);
+}
+
 // The login of one request, for its origin only.
 class RequestLogin : public http::Authenticator
 {
@@ -160,13 +170,7 @@ public:
     {
         return tokens ? BEARER + tokens->Token(rejected.empty() ? rejected : rejected.substr(BEARER.size())) : value;
     }
-    std::string Identity() const override
-    {
-        datazoo::oauth2::LoginParts parts;
-        parts.provider = "request";
-        parts.login = value;
-        return LoginIdentity(parts);
-    }
+    std::string Identity() const override { return RequestIdentity(value); }
     static inline const std::string BEARER = "Bearer ";
 
 private:
@@ -416,7 +420,7 @@ void RequireAccessTo(const std::string &host)
     }
 }
 
-Way OpenWay(const http::Origin &origin, const HttpParams &params, const std::string &asked)
+Way OpenWay(const http::Origin &origin, const std::string &login, const HttpParams &params, const std::string &asked)
 {
     RequireAccessTo(origin.host);
     Way way;
@@ -439,7 +443,7 @@ Way OpenWay(const http::Origin &origin, const HttpParams &params, const std::str
     } catch (const std::invalid_argument &) {
         throw duckdb::IOException("SSL certificate loading failed error for %s", asked);
     }
-    way.governor = Wire::Get().GovernorOf(origin);
+    way.governor = &Wire::Get().governors.Of(origin, login);
     way.policy.max_retries = 2;
     way.policy.first_delay = std::chrono::milliseconds(100);
     way.canceller = QueryStops();
@@ -579,7 +583,7 @@ std::unique_ptr<HttpResponse> HttpSender::SendRequest(HttpRequest &request) cons
             TraceRequest(request, path_and_query, http_params.url_encode);
             std::string authorization;
             auto message = ToWire(request, url, authorization);
-            auto way = OpenWay(url.origin, http_params, asked);
+            auto way = OpenWay(url.origin, LoginOf(request), http_params, asked);
             if (http_params.deadline > 0) {
                 way.canceller.deadline = started + Milliseconds(http_params.deadline);
             }

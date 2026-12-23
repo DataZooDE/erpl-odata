@@ -45,3 +45,33 @@ TEST_CASE("Ctrl-C ends a read at once", "[cancel]") {
     CHECK(error.find("Interrupted") != std::string::npos);
     CHECK(server.RequestCount() == 1);
 }
+
+TEST_CASE("a login that is told to wait holds up no other one", "[cancel][throttle]") {
+    ODataTestServer server;
+    std::string header;
+    SECTION("Authorization") { header = "Authorization"; }
+    SECTION("an API key") { header = "X-Api-Key"; }
+    const auto busy = [&](const erpl_web::test_support::RecordedRequest &r) { return r.Header(header) == "first"; };
+    server.OnMatch(busy, CannedResponse::Error(429).WithHeader("Retry-After", "3"));
+    server.OnMatch([&](const erpl_web::test_support::RecordedRequest &r) { return !busy(r); }, CannedResponse::Json("{}"));
+    TestDatabase database;
+    auto &con = database.Con();
+    REQUIRE_FALSE(con.Query(ErplOdataLoadSql())->HasError());
+    duckdb::Connection other(*con.context->db);
+    const auto read = [&](const std::string &login) {
+        return "SELECT status FROM http_get('" + server.Url("/x") + "', headers := MAP{'" + header + "': '" + login + "'})";
+    };
+    std::thread query([&] { con.Query(read("first")); });
+    while (server.RequestCount() == 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const auto start = std::chrono::steady_clock::now();
+    const auto result = other.Query(read("second"));
+    const auto took = std::chrono::steady_clock::now() - start;
+    con.Interrupt();
+    query.join();
+    INFO((result->HasError() ? result->GetError() : std::string()));
+    CHECK_FALSE(result->HasError());
+    CHECK(std::chrono::duration_cast<std::chrono::milliseconds>(took).count() < 1000);
+}

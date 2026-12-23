@@ -95,7 +95,7 @@ class TokenRequest
 public:
     explicit TokenRequest(const TokenSite &site)
         : site(site), asked("HTTP POST to '" + site.provider.token_url + "'"),
-          way(OpenWay(http::ParseUrl(site.provider.token_url).origin, HttpParams(), asked))
+          way(OpenWay(http::ParseUrl(site.provider.token_url).origin, CredentialsIdentity(site), HttpParams(), asked))
     {
     }
 
