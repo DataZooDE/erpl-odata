@@ -150,6 +150,13 @@ test_debug_bc: unittest
 		test/sql/business_central_integration.test \
 		test/sql/business_central_error_integration.test
 
+# What users see of the HTTP client: a DuckDB CLI with the release build's loadable extension against servers of our own on the
+# loopback interface. Needs python3 and the openssl command, no network and no credentials. Override the binaries with ERPL_DUCKDB
+# and ERPL_EXTENSION.
+.PHONY: test_e2e
+test_e2e:
+	cd ${PROJ_DIR}test/e2e && ERPL_DUCKDB="$${ERPL_DUCKDB:-${PROJ_DIR}build/release/duckdb}" python3 -W ignore::ResourceWarning -m unittest discover -p 'test_*.py'
+
 # Regression test for GitHub #45: when erpl_odata is consumed as a dependency (the duckdb
 # submodule is absent from the fetched source), its dev-only C++ test target must NOT be
 # built — otherwise test/cpp fails with "catch.hpp file not found". Pure CMake script,

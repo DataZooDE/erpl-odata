@@ -86,6 +86,10 @@ make release    # Full reconfigure + release build
 - `make test_debug` - Run all SQL tests (SQLLogicTests)
 - `make test` - Run all tests (release mode)
 - `make test_cpp` - Run C++ unit tests with a writable, isolated HOME under build/release/test_home. The binary loads the statically linked erpl_odata once.
+- `make test_e2e` - What users see of the HTTP client (`test/e2e/test_*.py`): requests on the wire,
+  answers, redirects, error texts, broken connections. Runs the release CLI with the loadable extension
+  against servers on the loopback interface; needs `make release`, python3 and the `openssl` command.
+  Not run by CI. The bare SQL runner cannot do this: it reports an HTTP error as a skipped test.
 - `make test_debug_sap` - Run SAP-specific tests against the local A4H sandbox. The ODP
   cases need a **provisioned ODP service**, which a stock system does not have, so they
   are gated on `ERPL_SAP_ODP_SERVICE` / `ERPL_SAP_ODP_ENTITY_SET` and skip with a stated
