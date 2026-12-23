@@ -183,6 +183,8 @@ private:
 http::Judgement Judge(const http::Attempt &answered)
 {
     switch (answered.response.status) {
+    case 401:
+        return {http::Verdict::REFUSED, false}; // so that a write, too, goes on with a new token
     case 408:
         return {http::Verdict::FAILED, false};
     case 503: // a service that is down says 503 as well: only one that names a time asks everybody to wait
@@ -594,6 +596,7 @@ std::unique_ptr<HttpResponse> HttpSender::SendRequest(HttpRequest &request) cons
         const auto asked = "HTTP " + request.method.ToString() + " to '" + url_text + "'";
         const auto path_and_query = request.url.ToPathQuery();
         http::Outcome outcome;
+        bool renewable = false;
         try {
             http::Url url;
             url.origin = http::ParseUrl(request.url.ToSchemeHostAndPort()).origin;
@@ -606,7 +609,7 @@ std::unique_ptr<HttpResponse> HttpSender::SendRequest(HttpRequest &request) cons
                 way.canceller.deadline = started + Milliseconds(http_params.deadline);
             }
             // The source of tokens counts only as long as the request still has the login that it belongs to.
-            const bool renewable = request.tokens && authorization == RequestLogin::BEARER + request.tokens->First();
+            renewable = request.tokens && authorization == RequestLogin::BEARER + request.tokens->First();
             RequestLogin login(url.origin, authorization, renewable ? request.tokens : nullptr);
             outcome = http::Exchange(way.Parts(), std::move(message), way.canceller, way.policy, authorization.empty() ? nullptr : &login).Run();
         } catch (const std::invalid_argument &e) {
@@ -621,6 +624,9 @@ std::unique_ptr<HttpResponse> HttpSender::SendRequest(HttpRequest &request) cons
         if (!attempt.Answered()) {
             ERPL_TRACE_ERROR("HTTP_RESPONSE", "Request failed: " + attempt.error);
             throw duckdb::IOException("%s for %s", TransportReason(attempt), asked);
+        }
+        if (renewable && (attempt.response.status == 401 || attempt.response.status == 403)) {
+            request.tokens->Refused();
         }
         auto response = FromWire(request, attempt.response);
         TraceResponse(*response);

@@ -56,6 +56,9 @@ public:
     // The same as a login for requests. The token of client credentials is replaced when a server refuses it.
     static std::shared_ptr<HttpAuthParams> Login(duckdb::ClientContext &context, const duckdb::KeyValueSecret *kv_secret);
 
+    // For a secret that has just been created: its client credentials ask for a new token, although they may be the same as before.
+    static void StartFresh(const duckdb::KeyValueSecret &secret);
+
     // Get token URL for a tenant
     static std::string GetTokenUrl(const std::string &tenant_id);
 

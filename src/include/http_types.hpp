@@ -152,6 +152,8 @@ public:
     virtual const std::string &First() const = 0;
     // The token to use. `rejected`: the one that was refused with 401, or empty; the same one again if there is no better.
     virtual std::string Token(const std::string &rejected) = 0;
+    // The request ended with 401 or 403: the next statement starts with a new token. A right that was granted since is only in that.
+    virtual void Refused() = 0;
 };
 
 enum class HttpAuthType {

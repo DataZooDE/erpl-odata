@@ -103,6 +103,9 @@ public:
     {
         oauth2::TokenAccess access {way.Parts()};
         access.policy = way.policy;
+        access.policy.judge = [usual = way.policy.judge](const http::Attempt &answered) {
+            return answered.response.status == 401 ? http::Judgement() : usual(answered); // about the login itself: asking again is no use
+        };
         access.policy.observe = [this, log = way.policy.observe](const http::Request &request, const http::Attempt &attempt) {
             last = attempt;
             if (log) {
@@ -263,6 +266,11 @@ std::string TokenWithCredentials(const TokenSite &site, const std::string &rejec
             throw duckdb::IOException("%s", std::string(e.what()));
         }
     });
+}
+
+void ForgetCredentialsToken(const TokenSite &site)
+{
+    Tokens().Forget(CredentialsIdentity(site));
 }
 
 Refreshed RefreshTokens(const TokenSite &site, std::string refresh_token, oauth2::TokenAnswer &tokens, std::string &why)

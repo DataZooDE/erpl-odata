@@ -128,6 +128,7 @@ duckdb::unique_ptr<duckdb::BaseSecret> CreateMicrosoftEntraSecretFunctions::Crea
 
     // Redact sensitive keys
     RedactCommonKeys(*result);
+    MicrosoftEntraTokenManager::StartFresh(*result);
 
     ERPL_TRACE_INFO("MS_ENTRA_SECRET", "Successfully created Microsoft Entra secret");
     return std::move(result);
@@ -158,6 +159,7 @@ duckdb::unique_ptr<duckdb::BaseSecret> CreateMicrosoftEntraSecretFunctions::Crea
 
     // Redact sensitive keys
     RedactCommonKeys(*result);
+    MicrosoftEntraTokenManager::StartFresh(*result);
 
     ERPL_TRACE_INFO("MS_ENTRA_SECRET", "Successfully created Microsoft Entra config secret");
     return std::move(result);
@@ -216,33 +218,57 @@ public:
     std::string Token(const std::string &rejected) override {
         if (rejected.empty()) {
             std::lock_guard<std::mutex> guard(lock);
-            return current;
+            if (!refused) {
+                return current;
+            }
         }
+        const auto otherwise = rejected.empty() ? first : rejected;
         auto context = QueryScope::Current();
         if (!context) {
-            return rejected;
+            return otherwise;
         }
         TokenSite site;
         try {
             site = EntraTokenSite(*GetMicrosoftEntraKeyValueSecret(*context, secret_name));
         } catch (const std::exception &) {
-            return rejected; // dropped
+            return otherwise; // dropped
         }
         if (erpl_odata::CredentialsIdentity(site) != identity) {
-            return rejected; // it is another login now
+            return otherwise; // it is another login now
         }
         auto token = erpl_odata::TokenWithCredentials(site, rejected);
         std::lock_guard<std::mutex> guard(lock);
         current = token;
+        refused = false;
         return token;
+    }
+
+    void Refused() override {
+        {
+            std::lock_guard<std::mutex> guard(lock);
+            refused = true;
+        }
+        if (auto context = QueryScope::Current()) {
+            try {
+                erpl_odata::ForgetCredentialsToken(EntraTokenSite(*GetMicrosoftEntraKeyValueSecret(*context, secret_name)));
+            } catch (const std::exception &) { // dropped: nobody asks for its token
+            }
+        }
     }
 
 private:
     const std::string first, secret_name, identity;
     std::mutex lock;
     std::string current;
+    bool refused = false;
 };
 } // namespace
+
+void MicrosoftEntraTokenManager::StartFresh(const duckdb::KeyValueSecret &secret) {
+    if (secret.secret_map.count("tenant_id") && secret.secret_map.count("client_id")) {
+        erpl_odata::ForgetCredentialsToken(EntraTokenSite(secret));
+    }
+}
 
 std::string MicrosoftEntraTokenManager::GetToken(duckdb::ClientContext &context, const duckdb::KeyValueSecret *kv_secret) {
     if (HasValidCachedToken(kv_secret)) {

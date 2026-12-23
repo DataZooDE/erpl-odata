@@ -26,6 +26,8 @@ struct TokenSite {
 oauth2::TokenAnswer FetchWithCredentials(const TokenSite &site);
 // The same, from the memory of this process until a minute before the token ends. `rejected`: a token that was refused, or empty.
 std::string TokenWithCredentials(const TokenSite &site, const std::string &rejected);
+// The next statement of anybody with this login gets a new one.
+void ForgetCredentialsToken(const TokenSite &site);
 // Whose token that is: a hash of the endpoint, the client's id and secret, and the scope.
 std::string CredentialsIdentity(const TokenSite &site);
 

@@ -102,6 +102,7 @@ duckdb::unique_ptr<duckdb::BaseSecret> CreateGraphSecretFunctions::CreateFromCli
 
     // Redact sensitive keys
     RedactCommonKeys(*result);
+    MicrosoftEntraTokenManager::StartFresh(*result);
 
     ERPL_TRACE_INFO("GRAPH_SECRET", "Successfully created Microsoft Graph secret");
     return std::move(result);
@@ -139,6 +140,7 @@ duckdb::unique_ptr<duckdb::BaseSecret> CreateGraphSecretFunctions::CreateFromCon
 
     // Redact sensitive keys
     RedactCommonKeys(*result);
+    MicrosoftEntraTokenManager::StartFresh(*result);
 
     ERPL_TRACE_INFO("GRAPH_SECRET", "Successfully created Microsoft Graph config secret");
     return std::move(result);
@@ -226,6 +228,7 @@ duckdb::unique_ptr<duckdb::BaseSecret> CreateGraphSecretFunctions::CreateFromAut
 
     // Redact sensitive keys
     RedactCommonKeys(*result);
+    MicrosoftEntraTokenManager::StartFresh(*result);
 
     ERPL_TRACE_INFO("GRAPH_SECRET", "Successfully created Microsoft Graph secret with delegated tokens");
     return std::move(result);
