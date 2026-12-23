@@ -619,6 +619,41 @@ TEST_CASE("a refresh whose answer is lost is tried again before a new login", "[
     }
 }
 
+TEST_CASE("a Datasphere token that is refused does not stay", "[tokens][datasphere][refusals]") {
+    ODataTestServer server;
+    std::vector<CannedResponse> tokens;
+    for (int i = 1; i <= 5; i++) {
+        tokens.push_back(CannedResponse::Json(R"({"access_token":"at-)" + std::to_string(i) + R"(","expires_in":3600})"));
+    }
+    server.OnPathSequence("/token", tokens);
+    server.ServeMetadataFixture("/svc/$metadata", "edm_trippin.xml");
+    const auto page = erpl_web::test_support::MakeV4Page(server.Url("/svc/$metadata") + "#Airlines", {R"({"AirlineCode":"AA","Name":"A"})"});
+    int status = 401;
+    SECTION("revoked") { }
+    SECTION("without a right that is granted later") { status = 403; }
+    server.OnMatch([](const RecordedRequest &r) { return r.path == "/svc/Airlines" && r.Header("Authorization") == "Bearer at-1"; },
+                   CannedResponse::Error(status));
+    server.OnPath("/svc/Airlines", CannedResponse::Json(page));
+    Database db;
+    db.DatasphereSecret("d", server.Url("/token"));
+    CHECK(db.Datasphere("d") == "at-1");
+    const auto read = [&] {
+        auto result = db.Con().Query("SELECT count(*) FROM datasphere_read_relational('" + server.Url("/svc") + "', 'Airlines', secret := 'd')");
+        return result->HasError() ? result->GetError() : result->Fetch()->GetValue(0, 0).ToString();
+    };
+    const auto first = read();
+    CHECK((status == 401 ? first == "1" : Contains(first, "HTTP 403")));
+    CHECK(read() == "1");
+    const auto asked = server.RequestsFor("/token").size();
+    server.ClearRequests();
+    CHECK(read() == "1");
+    CHECK(server.RequestsFor("/token").empty());
+    for (const auto &request : server.RequestsFor("/svc/Airlines")) {
+        CHECK(request.Header("Authorization") != "Bearer at-1");
+    }
+    CHECK(asked <= 3);
+}
+
 TEST_CASE("the file of a Datasphere secret obeys DuckDB's rule for files", "[tokens][datasphere][external_access]") {
     Database db;
     db.DatasphereSecret("d", "http://127.0.0.1:1/token");

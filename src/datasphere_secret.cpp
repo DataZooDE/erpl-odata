@@ -231,6 +231,99 @@ std::string SecretText(const duckdb::KeyValueSecret &secret, const char *key) {
 bool UsesClientCredentials(const duckdb::KeyValueSecret &secret) {
     return duckdb::StringUtil::Lower(SecretText(secret, "grant_type")) == "client_credentials";
 }
+
+// How SAP wants to be asked. The client's id and secret go out as they are: this token endpoint does not decode them.
+TokenSite DatasphereTokenSite(const duckdb::KeyValueSecret &secret) {
+    const auto text = [&](const char *key) {
+        const auto entry = secret.secret_map.find(key);
+        if (entry == secret.secret_map.end()) {
+            throw duckdb::InvalidInputException("'%s' not found in 'datasphere' secret", key);
+        }
+        return entry->second.ToString();
+    };
+    const auto authentication_url = "https://" + SecretText(secret, "tenant_name") + ".authentication." + SecretText(secret, "data_center") + ".hana.ondemand.com";
+    TokenSite site;
+    site.provider.name = "SAP Datasphere";
+    site.provider.authorization_url = authentication_url + "/oauth/authorize";
+    site.provider.token_url = authentication_url + "/oauth/token";
+    site.provider.client_authentication = erpl_odata::oauth2::ClientAuthentication::BASIC;
+    site.provider.basic_percent_encoded = false;
+    site.provider.default_lifetime = 0;
+    site.client.id = text("client_id");
+    site.client.secret = text("client_secret");
+    if (!SecretText(secret, "token_url").empty()) {
+        // It is about to receive the client's secret, so it gets the same gate as every other place that a Datasphere credential goes
+        // to. The `config` provider copies every line of a file into the secret: a tampered file could name a foreign host here.
+        site.provider.token_url = SecretText(secret, "token_url");
+        RequireGatedServiceUrl(site.provider.token_url, "The Datasphere 'token_url'");
+    }
+    return site;
+}
+
+TokenSite ClientCredentialsSite(const duckdb::KeyValueSecret &secret) {
+    auto site = DatasphereTokenSite(secret);
+    if (SecretText(secret, "token_url").empty() && (SecretText(secret, "tenant_name").empty() || SecretText(secret, "data_center").empty())) {
+        throw duckdb::InvalidInputException("For client_credentials, either 'token_url' must be provided or both 'tenant_name' and 'data_center' must be set in the secret");
+    }
+    // Default to 'apiaccess' when missing or set to 'default'
+    const auto scope = SecretText(secret, "scope");
+    site.client.scope = scope.empty() || duckdb::StringUtil::Lower(scope) == "default"
+                            ? "openid uaa.resource dmi-api-proxy-sac-saceu10!t3650.apiaccess"
+                            : scope;
+    return site;
+}
+
+// Can this secret get a new token without its user? One with a token from elsewhere may have nothing to ask for another with.
+bool CanRenewAlone(const duckdb::KeyValueSecret &secret, TokenSite &site) {
+    if (!UsesClientCredentials(secret)) {
+        return false;
+    }
+    try {
+        site = ClientCredentialsSite(secret);
+        return true;
+    } catch (const duckdb::InvalidInputException &) {
+        return false;
+    }
+}
+
+// Did a service say no to the token that is kept? Then a new one is needed, however long it would last.
+bool TokenWasRefused(const duckdb::KeyValueSecret &secret) {
+    TokenSite site;
+    return CanRenewAlone(secret, site) && erpl_odata::WasRefused(site, SecretText(secret, "access_token"));
+}
+
+// The token of client credentials, for the requests of one statement. A new one stays in the memory of this process: the secret is
+// written by the next statement that needs one, as several threads of a scan may be here at once.
+class DatasphereCredentials : public TokenSource {
+public:
+    DatasphereCredentials(std::string first, TokenSite site) : first(std::move(first)), site(std::move(site)), current(this->first) { }
+
+    const std::string &First() const override { return first; }
+
+    std::string Token(const std::string &rejected) override {
+        if (rejected.empty()) {
+            std::lock_guard<std::mutex> guard(lock);
+            return current;
+        }
+        erpl_odata::MarkRefused(site, rejected);
+        auto token = erpl_odata::TokenWithCredentials(site, rejected);
+        std::lock_guard<std::mutex> guard(lock);
+        current = token;
+        return token;
+    }
+
+    void Refused() override {
+        erpl_odata::MarkRefused(site, first);
+        erpl_odata::ForgetCredentialsToken(site);
+    }
+
+private:
+    const std::string first;
+    const TokenSite site;
+    std::mutex lock;
+    std::string current;
+};
+
 // The lock for one login of a user. Who has the same one waits; others do not.
 std::shared_ptr<std::mutex> LoginLock(const std::string &login) {
     static std::mutex guard;
@@ -263,7 +356,7 @@ std::string LoginOf(duckdb::ClientContext &context, const duckdb::KeyValueSecret
 // Token management implementation
 std::string DatasphereTokenManager::GetToken(duckdb::ClientContext &context, const duckdb::KeyValueSecret *kv_secret) {
     // Check if we have a valid cached token
-    if (HasValidCachedToken(kv_secret)) {
+    if (HasValidCachedToken(kv_secret) && !TokenWasRefused(*kv_secret)) {
         return GetCachedToken(kv_secret);
     }
     
@@ -290,6 +383,16 @@ std::string DatasphereTokenManager::GetToken(duckdb::ClientContext &context, con
     
     // Return the new token directly instead of trying to read from potentially stale secret
     return new_tokens.access_token;
+}
+
+std::shared_ptr<HttpAuthParams> DatasphereTokenManager::Login(duckdb::ClientContext &context, const duckdb::KeyValueSecret *kv_secret) {
+    auto login = std::make_shared<HttpAuthParams>();
+    login->bearer_token = GetToken(context, kv_secret);
+    TokenSite site;
+    if (CanRenewAlone(*kv_secret, site)) {
+        login->tokens = std::make_shared<DatasphereCredentials>(*login->bearer_token, std::move(site));
+    }
+    return login;
 }
 
 void DatasphereTokenManager::UpdateSecretWithTokens(
@@ -361,27 +464,6 @@ std::string DatasphereTokenManager::GetCachedToken(const duckdb::KeyValueSecret 
 }
 
 namespace {
-// How SAP wants to be asked. The client's id and secret go out as they are: this token endpoint does not decode them.
-TokenSite DatasphereTokenSite(const duckdb::KeyValueSecret &secret, const std::string &authentication_url) {
-    const auto text = [&](const char *key) {
-        const auto entry = secret.secret_map.find(key);
-        if (entry == secret.secret_map.end()) {
-            throw duckdb::InvalidInputException("'%s' not found in 'datasphere' secret", key);
-        }
-        return entry->second.ToString();
-    };
-    TokenSite site;
-    site.provider.name = "SAP Datasphere";
-    site.provider.authorization_url = authentication_url + "/oauth/authorize";
-    site.provider.token_url = authentication_url + "/oauth/token";
-    site.provider.client_authentication = erpl_odata::oauth2::ClientAuthentication::BASIC;
-    site.provider.basic_percent_encoded = false;
-    site.provider.default_lifetime = 0;
-    site.client.id = text("client_id");
-    site.client.secret = text("client_secret");
-    return site;
-}
-
 // The clients that SAP delivers prove themselves in a header, a customer's own in the form.
 bool IsPreDeliveredClient(const std::string &id) {
     return (id.compare(0, 3, "sb-") == 0 && id.find("!b") != std::string::npos) || (id.size() == 36 && id.find('-') != std::string::npos);
@@ -391,33 +473,15 @@ bool IsPreDeliveredClient(const std::string &id) {
 TokenAnswer DatasphereTokenManager::PerformOAuth2Flow(duckdb::ClientContext &context, const duckdb::KeyValueSecret *kv_secret) {
     QueryScope query(context);
     const auto text = [&](const char *key) { return SecretText(*kv_secret, key); };
-    const auto tenant_name = text("tenant_name");
-    const auto data_center = text("data_center");
-    auto site = DatasphereTokenSite(*kv_secret, "https://" + tenant_name + ".authentication." + data_center + ".hana.ondemand.com");
-
-    if (!text("token_url").empty()) {
-        // It is about to receive the client's secret, so it gets the same gate as every other place that a Datasphere credential goes
-        // to. The `config` provider copies every line of a file into the secret: a tampered file could name a foreign host here.
-        site.provider.token_url = text("token_url");
-        RequireGatedServiceUrl(site.provider.token_url, "The Datasphere 'token_url'");
-    }
     if (UsesClientCredentials(*kv_secret)) {
-        if (text("token_url").empty() && (tenant_name.empty() || data_center.empty())) {
-            throw duckdb::InvalidInputException("For client_credentials, either 'token_url' must be provided or both 'tenant_name' and 'data_center' must be set in the secret");
-        }
-
-        // Default to 'apiaccess' when missing or set to 'default'
-        const auto scope = text("scope");
-        site.client.scope = scope.empty() || duckdb::StringUtil::Lower(scope) == "default"
-                                ? "openid uaa.resource dmi-api-proxy-sac-saceu10!t3650.apiaccess"
-                                : scope;
-        auto tokens = erpl_odata::FetchWithCredentials(site);
+        auto tokens = erpl_odata::FetchWithCredentials(ClientCredentialsSite(*kv_secret));
         if (tokens.scope.empty()) {
-            tokens.scope = scope;
+            tokens.scope = text("scope");
         }
         return tokens;
     }
 
+    auto site = DatasphereTokenSite(*kv_secret);
     for (const auto key : {"tenant_name", "data_center"}) {
         if (text(key).empty()) {
             throw duckdb::InvalidInputException("'%s' not found in 'datasphere' secret", key);
@@ -473,14 +537,12 @@ DatasphereAuthInfo ResolveDatasphereAuth(duckdb::ClientContext &context, const s
     auto data_center = RequireSecretValue(*kv_secret, "data_center", secret_name);
 
     // Token: use the public GetToken method which handles caching and refresh automatically
-    std::string access_token = DatasphereTokenManager::GetToken(context, kv_secret);
+    auto auth_params = DatasphereTokenManager::Login(context, kv_secret);
+    const std::string access_token = *auth_params->bearer_token;
 
     if (access_token.empty()) {
         throw duckdb::InvalidInputException("Datasphere secret '" + secret_name + "' does not contain a valid access_token. Please authenticate first using the OAuth2 flow.");
     }
-
-    auto auth_params = std::make_shared<HttpAuthParams>();
-    auth_params->bearer_token = access_token;
 
     return DatasphereAuthInfo{tenant, data_center, access_token, auth_params};
 }

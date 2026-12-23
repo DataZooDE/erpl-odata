@@ -56,8 +56,8 @@ duckdb_yyjson::yyjson_val *RequireValidListingPage(const HttpResponse *response,
     return root;
 }
 
-// Centralized function to get or refresh OAuth2 token
-std::string GetOrRefreshDatasphereToken(duckdb::ClientContext &context, DatasphereTenant &config,
+// The login that the secret stands for
+std::shared_ptr<HttpAuthParams> DatasphereLogin(duckdb::ClientContext &context, DatasphereTenant &config,
                                         const std::string &secret_name) {
     // The secret is named by the caller. This used to be hardcoded to "datasphere" while
     // two binds parsed a `secret` named parameter that was never registered on any of these
@@ -89,7 +89,7 @@ std::string GetOrRefreshDatasphereToken(duckdb::ClientContext &context, Datasphe
     if (tenant_val != kv_secret->secret_map.end()) config.tenant_name = tenant_val->second.ToString();
     if (data_center_val != kv_secret->secret_map.end()) config.data_center = data_center_val->second.ToString();
 
-    return DatasphereTokenManager::GetToken(context, kv_secret);
+    return DatasphereTokenManager::Login(context, kv_secret);
 }
 
 namespace {
@@ -831,14 +831,11 @@ void erpl_web::DatasphereDescribeBindData::LoadResourceDetails(duckdb::ClientCon
     try {
         // Get OAuth2 token using centralized function
         DatasphereTenant config;
-        std::string access_token = erpl_web::GetOrRefreshDatasphereToken(context, config, secret_name);
+        const auto auth_params = erpl_web::DatasphereLogin(context, config, secret_name);
         
         // Create HTTP client
         auto http_client = std::make_shared<erpl_web::HttpSender>();
         
-        // Create auth params with OAuth2 token
-        auto auth_params = std::make_shared<erpl_web::HttpAuthParams>();
-        auth_params->bearer_token = access_token;
     
         // Construct resource URL based on type
         std::string resource_url;
@@ -1178,12 +1175,10 @@ static duckdb::unique_ptr<duckdb::FunctionData> DatasphereDescribeSpaceBind(duck
     
     // Get OAuth2 token using centralized function
     DatasphereTenant config;
-    std::string access_token = GetOrRefreshDatasphereToken(context, config, secret_name);
+    const auto auth_params = DatasphereLogin(context, config, secret_name);
     
     // Create HTTP client and OData client for space endpoint
     auto http_client = std::make_shared<HttpSender>();
-    auto auth_params = std::make_shared<HttpAuthParams>();
-    auth_params->bearer_token = access_token;
     
     // Construct space URL with filter - SAP Datasphere doesn't support individual resource access
     std::string space_url = DatasphereUrlBuilder::BuildSpaceFilteredUrl(config.tenant_name, config.data_center, space_id);
@@ -1242,12 +1237,10 @@ static duckdb::unique_ptr<duckdb::FunctionData> DatasphereDescribeAssetBind(duck
     
     // Get OAuth2 token using centralized function
     DatasphereTenant config;
-    std::string access_token = GetOrRefreshDatasphereToken(context, config, secret_name);
+    const auto auth_params = DatasphereLogin(context, config, secret_name);
     
     // Create HTTP client and OData client for asset endpoint
     auto http_client = std::make_shared<HttpSender>();
-    auto auth_params = std::make_shared<HttpAuthParams>();
-    auth_params->bearer_token = access_token;
     
     // Construct asset URL with filter - SAP Datasphere doesn't support individual resource access
     std::string asset_url = DatasphereUrlBuilder::BuildCatalogAssetFilteredUrl(config.tenant_name, config.data_center, space_id, asset_id);
@@ -1442,14 +1435,12 @@ duckdb::TableFunctionSet CreateDatasphereShowSpacesFunction() {
                 secret_name = (*duckdb_compat::FindNamedParameter(input.named_parameters, "secret")).GetValue<std::string>();
             }
             DatasphereTenant cfg; // populated by helper
-            auto token = GetOrRefreshDatasphereToken(context, cfg, secret_name);
+            const auto auth = DatasphereLogin(context, cfg, secret_name);
 
             // Build DWAAS spaces URL using centralized builder
             std::string url = DatasphereUrlBuilder::BuildDwaasCoreSpacesUrl(cfg.tenant_name, cfg.data_center);
 
             auto http = std::make_shared<HttpSender>();
-            auto auth = std::make_shared<HttpAuthParams>();
-            auth->bearer_token = token;
 
             // Raw GET
             HttpRequest req(HttpMethod::GET, HttpUrl(url));
@@ -1522,12 +1513,10 @@ duckdb::TableFunctionSet CreateDatasphereShowAssetsFunction() {
                 secret_name = (*duckdb_compat::FindNamedParameter(input.named_parameters, "secret")).GetValue<std::string>();
             }
             DatasphereTenant cfg;
-            auto token = GetOrRefreshDatasphereToken(context, cfg, secret_name);
+            const auto auth = DatasphereLogin(context, cfg, secret_name);
             
 
             auto http = std::make_shared<HttpSender>();
-            auto auth = std::make_shared<HttpAuthParams>();
-            auth->bearer_token = token;
 
             auto fetch_list = [&](const std::string &path, const std::string &type, std::vector<DatasphereSpaceObjectItem> &out) {
                 const int page_size = 100;
@@ -1690,11 +1679,9 @@ duckdb::TableFunctionSet CreateDatasphereShowAssetsFunction() {
                 secret_name = (*duckdb_compat::FindNamedParameter(input.named_parameters, "secret")).GetValue<std::string>();
             }
             DatasphereTenant cfg;
-            auto token = GetOrRefreshDatasphereToken(context, cfg, secret_name);
+            const auto auth = DatasphereLogin(context, cfg, secret_name);
 
             auto http = std::make_shared<HttpSender>();
-            auto auth = std::make_shared<HttpAuthParams>();
-            auth->bearer_token = token;
 
             // First, get all accessible spaces
             std::vector<std::string> spaces;

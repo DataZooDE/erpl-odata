@@ -28,6 +28,9 @@ oauth2::TokenAnswer FetchWithCredentials(const TokenSite &site);
 std::string TokenWithCredentials(const TokenSite &site, const std::string &rejected);
 // The next statement of anybody with this login gets a new one.
 void ForgetCredentialsToken(const TokenSite &site);
+// For an access token that a secret keeps: a service refused it. Remembered by this process.
+void MarkRefused(const TokenSite &site, const std::string &access_token);
+bool WasRefused(const TokenSite &site, const std::string &access_token);
 // Whose token that is: a hash of the endpoint, the client's id and secret, and the scope.
 std::string CredentialsIdentity(const TokenSite &site);
 

@@ -62,6 +62,9 @@ public:
     // Get token from secret (with automatic refresh if needed)
     static std::string GetToken(duckdb::ClientContext &context, const duckdb::KeyValueSecret *kv_secret);
     
+    // The same as a login for requests. If a service refuses the token of client credentials, a request goes on with a new one.
+    static std::shared_ptr<HttpAuthParams> Login(duckdb::ClientContext &context, const duckdb::KeyValueSecret *kv_secret);
+    
     // Update secret with new tokens
     static void UpdateSecretWithTokens(
         duckdb::ClientContext &context, 

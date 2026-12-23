@@ -277,6 +277,31 @@ void ForgetCredentialsToken(const TokenSite &site)
     Tokens().Forget(CredentialsIdentity(site));
 }
 
+namespace
+{
+// The store remembers used refresh tokens; these are none of them. Whatever scope was asked for: the answer may have named another.
+std::string AsRefused(const std::string &access_token)
+{
+    return "access token " + access_token;
+}
+
+std::string AnyScope(TokenSite site)
+{
+    site.client.scope.clear();
+    return CredentialsIdentity(site);
+}
+} // namespace
+
+void MarkRefused(const TokenSite &site, const std::string &access_token)
+{
+    Tokens().Spend(AnyScope(site), AsRefused(access_token));
+}
+
+bool WasRefused(const TokenSite &site, const std::string &access_token)
+{
+    return Tokens().Spent(AnyScope(site), AsRefused(access_token));
+}
+
 Refreshed RefreshTokens(const TokenSite &site, std::string refresh_token, oauth2::TokenAnswer &tokens, std::string &why)
 {
     RequireAccessTo(HttpUrl(site.provider.token_url).Host()); // also for a token that is in memory
