@@ -122,3 +122,53 @@ TEST_CASE("Ctrl-C during an Excel write still closes the workbook session", "[gr
     REQUIRE(closed.size() == 1);
     CHECK(closed[0].Header("workbook-session-id") == "session-1");
 }
+
+TEST_CASE("a refused Excel write still closes the workbook session", "[graph][loopback]") {
+    ODataTestServer server;
+    ScopedGraphLoopback base(server);
+    server.OnPath(workbook_path + "/createSession", CannedResponse::Json(R"({"id":"session-1"})"));
+    server.OnPath(workbook_path + "/tables/SalesTable/rows/add", CannedResponse::Error(400));
+    server.OnPath(workbook_path + "/closeSession", CannedResponse::Json(R"({})"));
+    TestDatabase db;
+    auto &con = db.Con();
+    REQUIRE_FALSE(con.Query(ErplOdataLoadSql())->HasError());
+    InstallTestSecret(con);
+    auto result = con.Query("COPY (SELECT 'x' AS Name) TO 'round5-test.xlsx' (FORMAT graph_excel_table, "
+                            "table 'SalesTable', secret 'graph_loopback')");
+    REQUIRE(result->HasError());
+    CHECK(result->GetError().find("400") != std::string::npos);
+    CHECK(server.RequestsFor(workbook_path + "/closeSession").size() == 1);
+}
+
+TEST_CASE("an attached workbook does not depend on the connection that attached it", "[graph][loopback][threads]") {
+    ODataTestServer server;
+    ScopedGraphLoopback base(server);
+    server.OnPath(workbook_path + "/tables", CannedResponse::Json(R"({"value":[{"name":"SalesTable"}]})").DelayedBy(300));
+    server.OnPath(workbook_path + "/tables/SalesTable/columns", CannedResponse::Json(R"({"value":[{"name":"Name","index":0}]})"));
+    server.OnPath(workbook_path + "/tables/SalesTable/rows",
+                  CannedResponse::Json(R"({"value":[{"index":0,"values":[["one"]]}]})").DelayedBy(300));
+    TestDatabase db;
+    auto &con = db.Con();
+    REQUIRE_FALSE(con.Query(ErplOdataLoadSql())->HasError());
+    REQUIRE_FALSE(con.Query("CALL enable_logging('HTTP')")->HasError());
+    InstallTestSecret(con);
+    auto first = duckdb::make_uniq<duckdb::Connection>(*con.context->db);
+    REQUIRE_FALSE(first->Query("ATTACH 'round5-test.xlsx' AS wb (TYPE excel_workbook, SECRET 'graph_loopback')")->HasError());
+
+    std::string error;
+    std::thread query([&] {
+        auto result = con.Query("SELECT * FROM wb.SalesTable");
+        error = result->HasError() ? result->GetError() : "rows: " + std::to_string(result->RowCount());
+    });
+    SECTION("which is interrupted") {
+        while (server.RequestCount() == 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        first->Interrupt();
+    }
+    SECTION("which is closed") {
+        first.reset();
+    }
+    query.join();
+    CHECK(error == "rows: 1");
+}
