@@ -99,6 +99,19 @@ test_debug_sap: unittest
 	env $(ERPL_SAP_ODP_UNSET) ERPL_SAP_BASE_URL='http://localhost:50000' \
 		$(ERPL_SAP_ODP_ENV) $(ERPL_SAP_EDM_TIME_ENV) $(LIVE_SQL) test/sql/sap/*.test
 
+# The ODP tests on a stock A4H: creates what they need (see scripts/sap/odp_fixture.py; can be repeated), then runs them, then reads real
+# changes as a delta (with the release build). SAP_LOCK=<file> is locked during each step, if others use the system as well.
+.PHONY: setup_sap_odp test_sap_odp
+setup_sap_odp:
+	python3 scripts/sap/odp_fixture.py setup
+
+test_sap_odp: unittest setup_sap_odp
+	$(if $(SAP_LOCK),flock '$(SAP_LOCK)') env ERPL_SAP_BASE_URL='http://localhost:50000' \
+		ERPL_SAP_ODP_SERVICE=Z_ODP_FCT_SRV ERPL_SAP_ODP_ENTITY_SET=FactsOfZJRODPVSQL \
+		ERPL_SAP_ODP_DELTA_SERVICE=Z_ODP_DL2_SRV ERPL_SAP_ODP_DELTA_ENTITY_SET=FactsOfZJRODPVSQL \
+		$(LIVE_SQL) test/sql/sap/odp_odata_*.test
+	python3 scripts/sap/odp_fixture.py delta
+
 # Run Microsoft 365 / Graph API integration tests against a real tenant.
 # Requires environment variables sourced from an Azure App Registration with
 # application permissions granted and admin-consented. See .env.microsoft.

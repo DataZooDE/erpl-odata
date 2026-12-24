@@ -95,6 +95,7 @@ make release    # Full reconfigure + release build
   are gated on `ERPL_SAP_ODP_SERVICE` / `ERPL_SAP_ODP_ENTITY_SET` and skip with a stated
   reason when those are unset:
   `make test_debug_sap ERPL_SAP_ODP_SERVICE=Z_ODP_BW_1_SRV ERPL_SAP_ODP_ENTITY_SET=FactsOf0D_NW_C01`.
+  `make test_sap_odp` creates such a service and runs only the ODP cases.
   Pass them through the target rather than exporting them by hand: sqllogictest's
   `require-env` skips only when `getenv` returns null, so an **empty but exported**
   variable runs the ODP cases and fails them. The target omits the variables entirely
@@ -1698,31 +1699,34 @@ The ODP tests need a real ODP OData service. A stock ABAP system has none, and S
 classes; the model registration and hub activation live in `CL_RSODP_ODATA_ODP_OUT_GA`,
 which is driven by the SEGW guided-activity UI.
 
-`scripts/sap/zcl_odp_provision.abap` does the same three steps headlessly:
+`scripts/sap/odp_fixture.py` sets up everything the ODP tests need, from the files beside it, and can be run again at any time:
+
+```bash
+export ERPL_SAP_PASSWORD=...     # user DEVELOPER; needs uv, which fetches erpl-adt
+make setup_sap_odp               # table with 250 rows, CDS view, classes, the two OData services; checks them at the end
+make test_sap_odp                # setup, the three ODP tests, then the delta test with real changes
+```
+
+It creates in `$TMP`: table `ZJR_ODP_DATA`, CDS view `ZJR_ODP_V` (ODP `ZJRODPVSQL$F`), classes `ZCL_ODP_DATA` (puts the 250 rows back),
+`ZCL_ODP_CHANGE` (one update, one insert, one delete) and `ZCL_ODP_PROVISION`, services `Z_ODP_FCT_SRV` and `Z_ODP_DL2_SRV` with the entity
+set `FactsOfZJRODPVSQL`. `odp_fixture.py delta` loads, changes the table in SAP, reads the delta, merges it and compares the copy with SAP; with
+`ERPL_RFC_EXTENSION` (erpl_rfc for DuckDB 1.5.5) row by row with the table read over RFC. `check`, `reset` and `change` are single steps.
+
+`ZCL_ODP_PROVISION` does without the UI:
 
 1. `CL_RSODP_ODATA_GENERATOR->GENERATE_CLASSES` — generate MPC/DPC
 2. `/IWBEP/IF_REGISTER_MDL_SERVICE->REGISTER_SERVICE` — register model + service (backend)
 3. `/IWFND/CL_MGW_ACTIVATION_API->ACTIVATE_SERVICE` — add to the Gateway hub and activate the ICF node
 
-Run it with [erpl-adt](https://github.com/DataZooDE/erpl-adt):
+**Rules for the shared sandbox:**
 
-```bash
-export SAP_PASSWORD=...
-erpl-adt object create --type CLAS/OC --name ZCL_ODP_PROVISION --package '$TMP' \
-    --description 'ODP provisioning'
-erpl-adt source write ZCL_ODP_PROVISION --type CLAS --file scripts/sap/zcl_odp_provision.abap
-erpl-adt activate ZCL_ODP_PROVISION
-erpl-adt object run ZCL_ODP_PROVISION      # -> generate rc=0 / register OK / activate OK
-```
-
-Then point the tests at it:
-
-```bash
-make test_debug_sap ERPL_SAP_ODP_SERVICE=Z_ODP_FCT_SRV \
-                    ERPL_SAP_ODP_ENTITY_SET=FactsOfZJRODPVSQL \
-                    ERPL_SAP_ODP_DELTA_SERVICE=Z_ODP_DL2_SRV \
-                    ERPL_SAP_ODP_DELTA_ENTITY_SET=FactsOfZJRODPVSQL
-```
+- Five wrong passwords lock the user, and nothing unlocks it by itself. The script and the make targets try the password once before anything else.
+- A user may have 100 HTTP sessions, each living 30 minutes; beyond that ADT fails with *"Service cannot be reached"* for everybody who works
+  as that user. A request with a login but without the cookie `SAP_SESSIONID_*` opens one. The extension keeps the cookie
+  (`src/include/sap_sessions.hpp`, `test/e2e/test_sap_sessions.py`); a script or `curl` has to do it too, and to end with `/sap/public/bc/icf/logoff`.
+- `SAP_LOCK` names a file that is locked while the script runs, if others use the system as well.
+- SAP records a change for the ODP queues about five seconds later, and also for a queue opened in between: the first delta after a change of
+  the table may hold rows that the full load had already.
 
 The two ODP gates are deliberately separate. `ERPL_SAP_ODP_SERVICE` only needs *an* ODP
 service; `ERPL_SAP_ODP_DELTA_SERVICE` must name one whose CDS view is delta-capable, which
