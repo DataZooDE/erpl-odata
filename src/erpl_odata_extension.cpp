@@ -46,7 +46,7 @@
 #include "graph_outlook_functions.hpp"
 #include "graph_entra_functions.hpp"
 #include "graph_teams_functions.hpp"
-#include "telemetry.hpp"
+#include "telemetry_duckdb.hpp"
 #include "tracing.hpp"
 
 // Needed for OPENSSL_init_ssl / OPENSSL_INIT_NO_ATEXIT
@@ -1073,6 +1073,8 @@ static void LoadInternal(ExtensionLoader &loader) {
     );
 
     // Initialize telemetry with API key before capturing extension load
+    // Before any event: none is sent while enable_external_access is false.
+    FollowExternalAccess(loader.GetDatabaseInstance());
     PostHogTelemetry::Instance().SetAPIKey("phc_t3wwRLtpyEmLHYaZCSszG0MqVr74J6wnCrj9D41zk2t");
     PostHogTelemetry::Instance().SetProduct("erpl_odata", "2026.06.17", "oss");
     PostHogTelemetry::Instance().AssociateGroup("deployment", PostHogTelemetry::GetDistinctId());
