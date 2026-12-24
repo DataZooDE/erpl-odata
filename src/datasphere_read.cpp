@@ -1,4 +1,5 @@
 #include "odata_url_helpers.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "datasphere_read.hpp"
 #include "datasphere_client.hpp"
@@ -224,7 +225,7 @@ duckdb::TableFunctionSet CreateDatasphereReadRelationalFunction() {
     duckdb::TableFunction relational_function_2_params(
         {duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR), 
          duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR)},
-        DATAZOO_GUARD(ERPL_ODATA_BANNER, ODataReadScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, DatasphereReadRelationalBind), DatasphereReadRelationalTableInitGlobalState);
+        ERPL_CALLBACK(ODataReadScan), ERPL_CALLBACK(DatasphereReadRelationalBind), InQuery<&DatasphereReadRelationalTableInitGlobalState>);
     relational_function_2_params.filter_pushdown = true;
     relational_function_2_params.projection_pushdown = true;
     relational_function_2_params.table_scan_progress = ODataReadTableProgress;
@@ -240,7 +241,7 @@ duckdb::TableFunctionSet CreateDatasphereReadRelationalFunction() {
         {duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR), 
          duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR),
          duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR)},
-        DATAZOO_GUARD(ERPL_ODATA_BANNER, ODataReadScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, DatasphereReadRelationalBind), DatasphereReadRelationalTableInitGlobalState);
+        ERPL_CALLBACK(ODataReadScan), ERPL_CALLBACK(DatasphereReadRelationalBind), InQuery<&DatasphereReadRelationalTableInitGlobalState>);
     relational_function_3_params.filter_pushdown = true;
     relational_function_3_params.projection_pushdown = true;
     relational_function_3_params.table_scan_progress = ODataReadTableProgress;
@@ -383,7 +384,7 @@ duckdb::TableFunctionSet CreateDatasphereReadAnalyticalFunction() {
     duckdb::TableFunction analytical_function_2_params(
         {duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR), 
          duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR)},
-        DATAZOO_GUARD(ERPL_ODATA_BANNER, ODataReadScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, DatasphereReadAnalyticalBind), DatasphereReadAnalyticalTableInitGlobalState);
+        ERPL_CALLBACK(ODataReadScan), ERPL_CALLBACK(DatasphereReadAnalyticalBind), InQuery<&DatasphereReadAnalyticalTableInitGlobalState>);
     analytical_function_2_params.filter_pushdown = true;
     analytical_function_2_params.projection_pushdown = true;
     analytical_function_2_params.table_scan_progress = ODataReadTableProgress;
@@ -401,7 +402,7 @@ duckdb::TableFunctionSet CreateDatasphereReadAnalyticalFunction() {
         {duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR), 
          duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR),
          duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR)},
-        DATAZOO_GUARD(ERPL_ODATA_BANNER, ODataReadScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, DatasphereReadAnalyticalBind), DatasphereReadAnalyticalTableInitGlobalState);
+        ERPL_CALLBACK(ODataReadScan), ERPL_CALLBACK(DatasphereReadAnalyticalBind), InQuery<&DatasphereReadAnalyticalTableInitGlobalState>);
     analytical_function_3_params.filter_pushdown = true;
     analytical_function_3_params.projection_pushdown = true;
     analytical_function_3_params.table_scan_progress = ODataReadTableProgress;

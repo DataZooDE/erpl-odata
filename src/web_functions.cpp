@@ -1,4 +1,5 @@
 #include "web_functions.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "duckdb_argument_helper.hpp"
 
@@ -38,8 +39,8 @@ bool HttpBindData::HasMoreResults() const
 
 unsigned int HttpBindData::SendRequest(DataChunk &output) const
 {
-    HttpClient client(http_params);
-    auto response = client.SendRequest(*request);
+    HttpRequest sent = *request; // a redirect changes it, and a prepared statement sends it again
+    auto response = HttpSender(http_params).SendRequest(sent);
     auto row = response->ToRow();
 
     for (unsigned int i = 0; i < row.size(); i++) {
@@ -101,7 +102,8 @@ static void PopulateHeadersFromHeadersParam(duckdb_compat::BindNamedParameters &
                 if (!key.empty()) {
                     header_keys.emplace_back(Value(key));
                     header_vals.emplace_back(Value(value));
-                    ERPL_TRACE_DEBUG("HTTP_HEADERS", "Extracted header: " + key + " = " + (value.empty() ? "(empty)" : value));
+                    ERPL_TRACE_DEBUG("HTTP_HEADERS", "Extracted header: " + key + " = " +
+                                                         (value.empty() ? "(empty)" : erpl_odata::RedactHeaderValue(key, value)));
                 }
             }
         }
@@ -123,7 +125,7 @@ static Value CreateHttpHeaderFromArgs(TableFunctionBindInput &input)
     PopulateHeadersFromHeadersParam(named_params, header_keys, header_vals);
 
     // NOTE: Content-Type is NOT added here because it's handled separately via the content_type
-    // parameter passed to HttpRequest constructor and then to httplib. Adding it here would cause
+    // parameter passed to HttpRequest constructor and then to the transport. Adding it here would cause
     // duplicate Content-Type headers which breaks some servers (e.g., GENESIS API returns 400).
     // See GitHub issue #3.
 
@@ -290,6 +292,7 @@ static unique_ptr<FunctionData> HttpGetBind(ClientContext &context,
     HttpParams http_params;
     if (HasParam(input.named_parameters, "timeout")) {
         http_params.timeout = (*duckdb_compat::FindNamedParameter(input.named_parameters, "timeout")).GetValue<int64_t>();
+        http_params.user_timeout = true;
     }
     if (HasParam(input.named_parameters, "url_encode")) {
         http_params.url_encode = (*duckdb_compat::FindNamedParameter(input.named_parameters, "url_encode")).GetValue<bool>();
@@ -312,6 +315,7 @@ static unique_ptr<FunctionData> HttpHeadBind(ClientContext &context,
     HttpParams http_params;
     if (HasParam(input.named_parameters, "timeout")) {
         http_params.timeout = (*duckdb_compat::FindNamedParameter(input.named_parameters, "timeout")).GetValue<int64_t>();
+        http_params.user_timeout = true;
     }
     if (HasParam(input.named_parameters, "url_encode")) {
         http_params.url_encode = (*duckdb_compat::FindNamedParameter(input.named_parameters, "url_encode")).GetValue<bool>();
@@ -334,6 +338,7 @@ static unique_ptr<FunctionData> HttpMutatingBind(ClientContext &context,
     HttpParams http_params;
     if (HasParam(input.named_parameters, "timeout")) {
         http_params.timeout = (*duckdb_compat::FindNamedParameter(input.named_parameters, "timeout")).GetValue<int64_t>();
+        http_params.user_timeout = true;
     }
     if (HasParam(input.named_parameters, "url_encode")) {
         http_params.url_encode = (*duckdb_compat::FindNamedParameter(input.named_parameters, "url_encode")).GetValue<bool>();
@@ -478,7 +483,7 @@ TableFunctionSet CreatHttpFunction(const std::string &http_verb, const duckdb::t
 {
     TableFunctionSet function_set(duckdb_compat::FunctionName(StringUtil::Format("http_%s", http_verb)));
 	
-    auto get_with_url = TableFunction({ LogicalType::VARCHAR}, HttpReadScan, bind_func);
+    auto get_with_url = TableFunction({ LogicalType::VARCHAR}, InQuery<&HttpReadScan>, bind_func);
     get_with_url.init_global = ScanRowCursorState::Init;
     AddDefaultHttpNamedParams(get_with_url);
 
@@ -491,10 +496,10 @@ TableFunctionSet CreateMutatingHttpFunction(const std::string &http_verb, const 
 {
     TableFunctionSet function_set(duckdb_compat::FunctionName(StringUtil::Format("http_%s", http_verb)));
 
-    auto with_json_data = TableFunction({ LogicalType::VARCHAR, LogicalType::JSON() }, HttpScan, bind_func);
+    auto with_json_data = TableFunction({ LogicalType::VARCHAR, LogicalType::JSON() }, InQuery<&HttpScan>, bind_func);
     AddDefaultHttpNamedParams(with_json_data, false); // JSON fixes content_type for this overload
 
-    auto with_content_and_type = TableFunction({ LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR }, HttpScan, bind_func);
+    auto with_content_and_type = TableFunction({ LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR }, InQuery<&HttpScan>, bind_func);
     AddDefaultHttpNamedParams(with_content_and_type);
     
     function_set.AddFunction(with_json_data);
@@ -505,32 +510,32 @@ TableFunctionSet CreateMutatingHttpFunction(const std::string &http_verb, const 
 
 TableFunctionSet CreateHttpGetFunction() 
 {
-    return CreatHttpFunction("get", HttpGetBind);
+    return CreatHttpFunction("get", InQuery<&HttpGetBind>);
 }
 
 TableFunctionSet CreateHttpHeadFunction() 
 {
-    return CreatHttpFunction("head", HttpHeadBind);
+    return CreatHttpFunction("head", InQuery<&HttpHeadBind>);
 }
 
 TableFunctionSet CreateHttpPostFunction() 
 {
-    return CreateMutatingHttpFunction("post", HttpPostBind);
+    return CreateMutatingHttpFunction("post", InQuery<&HttpPostBind>);
 }
 
 TableFunctionSet CreateHttpPutFunction() 
 {
-    return CreateMutatingHttpFunction("put", HttpPutBind);
+    return CreateMutatingHttpFunction("put", InQuery<&HttpPutBind>);
 }
 
 TableFunctionSet CreateHttpPatchFunction() 
 {
-    return CreateMutatingHttpFunction("patch", HttpPatchBind);
+    return CreateMutatingHttpFunction("patch", InQuery<&HttpPatchBind>);
 }
 
 TableFunctionSet CreateHttpDeleteFunction() 
 {
-    return CreateMutatingHttpFunction("delete", HttpDeleteBind);
+    return CreateMutatingHttpFunction("delete", InQuery<&HttpDeleteBind>);
 }
 
 } // namespace erpl_web

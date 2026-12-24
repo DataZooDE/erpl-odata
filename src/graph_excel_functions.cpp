@@ -1,4 +1,5 @@
 #include "graph_excel_functions.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "graph_client.hpp"
 #include "graph_excel_client.hpp"
@@ -1024,7 +1025,7 @@ void GraphExcelFunctions::Register(ExtensionLoader &loader) {
     ERPL_TRACE_INFO("GRAPH_EXCEL", "Registering Microsoft Graph Excel functions");
 
     {
-        TableFunction list_files("graph_show_files", {}, DATAZOO_GUARD(ERPL_ODATA_BANNER, ListFilesScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, ListFilesBind));
+        TableFunction list_files("graph_show_files", {}, ERPL_CALLBACK(ListFilesScan), ERPL_CALLBACK(ListFilesBind));
         duckdb_compat::SetVarArgs(list_files, LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(list_files, "secret", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(list_files, "drive", LogicalType::VARCHAR);
@@ -1050,7 +1051,7 @@ void GraphExcelFunctions::Register(ExtensionLoader &loader) {
     }
     {
         TableFunction excel_tables("graph_excel_tables", {LogicalType::VARCHAR},
-                                   DATAZOO_GUARD(ERPL_ODATA_BANNER, ExcelTablesScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, ExcelTablesBind));
+                                   ERPL_CALLBACK(ExcelTablesScan), ERPL_CALLBACK(ExcelTablesBind));
         duckdb_compat::AddNamedParameter(excel_tables, "secret", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(excel_tables, "drive", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(excel_tables, "site", LogicalType::VARCHAR);
@@ -1075,7 +1076,7 @@ void GraphExcelFunctions::Register(ExtensionLoader &loader) {
     }
     {
         TableFunction excel_worksheets("graph_excel_worksheets", {LogicalType::VARCHAR},
-                                       DATAZOO_GUARD(ERPL_ODATA_BANNER, ExcelWorksheetsScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, ExcelWorksheetsBind));
+                                       ERPL_CALLBACK(ExcelWorksheetsScan), ERPL_CALLBACK(ExcelWorksheetsBind));
         duckdb_compat::AddNamedParameter(excel_worksheets, "secret", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(excel_worksheets, "drive", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(excel_worksheets, "site", LogicalType::VARCHAR);
@@ -1101,7 +1102,7 @@ void GraphExcelFunctions::Register(ExtensionLoader &loader) {
     {
         TableFunction excel_range("graph_excel_range",
                                   {LogicalType::VARCHAR, LogicalType::VARCHAR},
-                                  DATAZOO_GUARD(ERPL_ODATA_BANNER, ExcelRangeScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, ExcelRangeBind));
+                                  ERPL_CALLBACK(ExcelRangeScan), ERPL_CALLBACK(ExcelRangeBind));
         duckdb_compat::SetVarArgs(excel_range, LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(excel_range, "secret", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(excel_range, "drive", LogicalType::VARCHAR);
@@ -1133,7 +1134,7 @@ void GraphExcelFunctions::Register(ExtensionLoader &loader) {
     {
         TableFunction excel_table_data("graph_excel_read",
                                        {LogicalType::VARCHAR, LogicalType::VARCHAR},
-                                       DATAZOO_GUARD(ERPL_ODATA_BANNER, ExcelTableDataScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, ExcelTableDataBind));
+                                       ERPL_CALLBACK(ExcelTableDataScan), ERPL_CALLBACK(ExcelTableDataBind));
         duckdb_compat::AddNamedParameter(excel_table_data, "secret", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(excel_table_data, "drive", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(excel_table_data, "site", LogicalType::VARCHAR);
@@ -1165,8 +1166,8 @@ void GraphExcelFunctions::Register(ExtensionLoader &loader) {
     {
         TableFunction add_rows("graph_excel_add_rows",
                                {LogicalType::VARCHAR, LogicalType::VARCHAR},
-                               GraphExcelFunctions::AddRowsScan,
-                               GraphExcelFunctions::AddRowsBind);
+                               InQuery<&GraphExcelFunctions::AddRowsScan>,
+                               InQuery<&GraphExcelFunctions::AddRowsBind>);
         duckdb_compat::AddNamedParameter(add_rows, "data", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(add_rows, "drive", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(add_rows, "secret", LogicalType::VARCHAR);
@@ -1209,16 +1210,16 @@ void GraphExcelFunctions::Register(ExtensionLoader &loader) {
         TableFunction del_by_index("graph_excel_delete_rows",
                                    {LogicalType::VARCHAR, LogicalType::VARCHAR,
                                     LogicalType::BIGINT,  LogicalType::VARCHAR},
-                                   GraphExcelFunctions::DeleteRowsScan,
-                                   GraphExcelFunctions::DeleteRowsBind);
+                                   InQuery<&GraphExcelFunctions::DeleteRowsScan>,
+                                   InQuery<&GraphExcelFunctions::DeleteRowsBind>);
         add_named_params(del_by_index);
         del_rows_set.AddFunction(del_by_index);
 
         TableFunction del_by_name("graph_excel_delete_rows",
                                   {LogicalType::VARCHAR, LogicalType::VARCHAR,
                                    LogicalType::VARCHAR, LogicalType::VARCHAR},
-                                  GraphExcelFunctions::DeleteRowsScan,
-                                  GraphExcelFunctions::DeleteRowsByNameBind);
+                                  InQuery<&GraphExcelFunctions::DeleteRowsScan>,
+                                  InQuery<&GraphExcelFunctions::DeleteRowsByNameBind>);
         add_named_params(del_by_name);
         del_rows_set.AddFunction(del_by_name);
 

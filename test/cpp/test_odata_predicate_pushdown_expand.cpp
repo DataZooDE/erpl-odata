@@ -1,7 +1,7 @@
 #include "catch.hpp"
 #include "odata_predicate_pushdown_helper.hpp"
 #include "odata_url_helpers.hpp"
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_types.hpp"
 
 #include <optional>
 #include <sstream>

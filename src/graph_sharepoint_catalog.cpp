@@ -1,4 +1,5 @@
 #include "graph_sharepoint_catalog.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "graph_sharepoint_client.hpp"
 #include "graph_sharepoint_type_mapper.hpp"
@@ -150,17 +151,23 @@ static void SharePointListScan(duckdb::ClientContext &context,
 
 // Shared global sink state for all three write operators
 struct SharePointWriteGlobalState : public GlobalSinkState {
-	explicit SharePointWriteGlobalState(std::shared_ptr<HttpAuthParams> auth_params_,
-	                                    std::string site_id_, std::string list_id_)
+	SharePointWriteGlobalState(std::shared_ptr<HttpAuthParams> auth_params_,
+	                                    std::string site_id_, std::string list_id_,
+	                                    const char *verb)
 	    : auth_params(std::move(auth_params_)), site_id(std::move(site_id_)),
-	      list_id(std::move(list_id_)), affected_count(0) {}
+	      list_id(std::move(list_id_)), rows(verb) {}
 
 	std::shared_ptr<HttpAuthParams> auth_params;
 	std::string site_id;
 	std::string list_id;
-	std::mutex lock;
-	idx_t affected_count;
+	RowsWritten rows;
 };
+
+static void RefuseReturning(bool wanted, const char *what) {
+	if (wanted) {
+		throw duckdb::NotImplementedException("RETURNING is not supported for %s an attached SharePoint list: read the list again", what);
+	}
+}
 
 // -------------------------------------------------------------------------------------------------
 // PhysicalSharePointInsert
@@ -179,25 +186,25 @@ public:
 
 	// Sink interface
 	unique_ptr<GlobalSinkState> GetGlobalSinkState(ClientContext &context) const override {
-		return make_uniq<SharePointWriteGlobalState>(auth_params_, site_id_, list_id_);
+		return make_uniq<SharePointWriteGlobalState>(auth_params_, site_id_, list_id_, "written");
 	}
 	unique_ptr<LocalSinkState> GetLocalSinkState(ExecutionContext &context) const override {
 		return make_uniq<LocalSinkState>();
 	}
 	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const override {
+		QueryScope query(context.client);
 		auto &g = input.global_state.Cast<SharePointWriteGlobalState>();
 		GraphSharePointClient client(g.auth_params);
 
 		for (idx_t row = 0; row < chunk.size(); row++) {
 			const std::string fields_json = DataChunkRowToSharePointFieldsJson(chunk, row, column_names_);
-			client.CreateListItem(g.site_id, g.list_id, fields_json);
+			g.rows.One([&] { client.CreateListItem(g.site_id, g.list_id, fields_json); });
 		}
-		lock_guard<std::mutex> lk(g.lock);
-		g.affected_count += chunk.size();
 		return SinkResultType::NEED_MORE_INPUT;
 	}
 	SinkFinalizeType Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
 	                          OperatorSinkFinalizeInput &input) const override {
+		input.global_state.Cast<SharePointWriteGlobalState>().rows.Finish();
 		return SinkFinalizeType::READY;
 	}
 	bool IsSink() const override { return true; }
@@ -211,7 +218,7 @@ public:
 	                                 OperatorSourceInput &input) const override {
 		auto &g = sink_state->Cast<SharePointWriteGlobalState>();
 		duckdb_compat::SetChildCardinality(chunk, 1);
-		chunk.SetValue(0, 0, Value::BIGINT(NumericCast<int64_t>(g.affected_count)));
+		chunk.SetValue(0, 0, Value::BIGINT(NumericCast<int64_t>(g.rows.Count())));
 		return SourceResultType::FINISHED;
 	}
 	bool IsSource() const override { return true; }
@@ -239,12 +246,13 @@ public:
 
 	// Sink interface
 	unique_ptr<GlobalSinkState> GetGlobalSinkState(ClientContext &context) const override {
-		return make_uniq<SharePointWriteGlobalState>(auth_params_, site_id_, list_id_);
+		return make_uniq<SharePointWriteGlobalState>(auth_params_, site_id_, list_id_, "deleted");
 	}
 	unique_ptr<LocalSinkState> GetLocalSinkState(ExecutionContext &context) const override {
 		return make_uniq<LocalSinkState>();
 	}
 	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const override {
+		QueryScope query(context.client);
 		auto &g = input.global_state.Cast<SharePointWriteGlobalState>();
 		GraphSharePointClient client(g.auth_params);
 
@@ -253,14 +261,13 @@ public:
 			if (id_val.IsNull()) {
 				continue;
 			}
-			client.DeleteListItem(g.site_id, g.list_id, id_val.ToString());
+			g.rows.One([&] { client.DeleteListItem(g.site_id, g.list_id, id_val.ToString()); });
 		}
-		lock_guard<std::mutex> lk(g.lock);
-		g.affected_count += chunk.size();
 		return SinkResultType::NEED_MORE_INPUT;
 	}
 	SinkFinalizeType Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
 	                          OperatorSinkFinalizeInput &input) const override {
+		input.global_state.Cast<SharePointWriteGlobalState>().rows.Finish();
 		return SinkFinalizeType::READY;
 	}
 	bool IsSink() const override { return true; }
@@ -274,7 +281,7 @@ public:
 	                                 OperatorSourceInput &input) const override {
 		auto &g = sink_state->Cast<SharePointWriteGlobalState>();
 		duckdb_compat::SetChildCardinality(chunk, 1);
-		chunk.SetValue(0, 0, Value::BIGINT(NumericCast<int64_t>(g.affected_count)));
+		chunk.SetValue(0, 0, Value::BIGINT(NumericCast<int64_t>(g.rows.Count())));
 		return SourceResultType::FINISHED;
 	}
 	bool IsSource() const override { return true; }
@@ -292,54 +299,44 @@ private:
 
 class PhysicalSharePointUpdate : public PhysicalOperator {
 public:
-	// num_table_cols: columns from the original scan (id at index 0)
-	// column_names: all table column names in physical order
-	// update_col_physical_indices: physical indices of the updated columns (from op.columns)
+	// column_names: of the columns that get a new value
+	// value_columns: where that is in a chunk; invalid: the default, which SharePoint's columns do not have here, so NULL
+	// The last column of a chunk is the row id.
 	PhysicalSharePointUpdate(PhysicalPlan &physical_plan, vector<LogicalType> types,
 	                          std::shared_ptr<HttpAuthParams> auth_params,
 	                          std::string site_id, std::string list_id,
-	                          idx_t num_table_cols,
 	                          std::vector<std::string> column_names,
-	                          std::vector<idx_t> update_col_physical_indices,
+	                          std::vector<optional_idx> value_columns,
 	                          idx_t estimated_cardinality)
 	    : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, std::move(types), estimated_cardinality),
 	      auth_params_(std::move(auth_params)), site_id_(std::move(site_id)),
-	      list_id_(std::move(list_id)), num_table_cols_(num_table_cols),
-	      column_names_(std::move(column_names)),
-	      update_col_physical_indices_(std::move(update_col_physical_indices)) {}
+	      list_id_(std::move(list_id)), column_names_(std::move(column_names)),
+	      value_columns_(std::move(value_columns)) {}
 
 	// Sink interface
 	unique_ptr<GlobalSinkState> GetGlobalSinkState(ClientContext &context) const override {
-		return make_uniq<SharePointWriteGlobalState>(auth_params_, site_id_, list_id_);
+		return make_uniq<SharePointWriteGlobalState>(auth_params_, site_id_, list_id_, "updated");
 	}
 	unique_ptr<LocalSinkState> GetLocalSinkState(ExecutionContext &context) const override {
 		return make_uniq<LocalSinkState>();
 	}
 	SinkResultType Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const override {
+		QueryScope query(context.client);
 		auto &g = input.global_state.Cast<SharePointWriteGlobalState>();
 		GraphSharePointClient client(g.auth_params);
 
-		const idx_t m = update_col_physical_indices_.size();
 		for (idx_t row = 0; row < chunk.size(); row++) {
-			// Column 0 is always "id"
-			const Value id_val = chunk.GetValue(0, row);
+			const Value id_val = chunk.GetValue(chunk.ColumnCount() - 1, row);
 			if (id_val.IsNull()) {
 				continue;
 			}
 			const std::string item_id = id_val.ToString();
 
-			// Build fields JSON from the new values (columns after the original table columns)
 			std::string fields_json = "{";
-			bool first = true;
-			for (idx_t i = 0; i < m; i++) {
-				const idx_t phys_idx = update_col_physical_indices_[i];
-				if (phys_idx >= column_names_.size()) { continue; }
-				const std::string &col_name = column_names_[phys_idx];
-				if (col_name == "id") { continue; }
-
-				const Value new_val = chunk.GetValue(num_table_cols_ + i, row);
-				if (!first) { fields_json += ','; }
-				first = false;
+			for (idx_t i = 0; i < column_names_.size(); i++) {
+				const std::string &col_name = column_names_[i];
+				const Value new_val = value_columns_[i].IsValid() ? chunk.GetValue(value_columns_[i].GetIndex(), row) : Value();
+				if (i > 0) { fields_json += ','; }
 				fields_json += '"';
 				for (char c : col_name) {
 					if (c == '"') { fields_json += "\\\""; }
@@ -351,14 +348,13 @@ public:
 			}
 			fields_json += '}';
 
-			client.UpdateListItem(g.site_id, g.list_id, item_id, fields_json);
+			g.rows.One([&] { client.UpdateListItem(g.site_id, g.list_id, item_id, fields_json); });
 		}
-		lock_guard<std::mutex> lk(g.lock);
-		g.affected_count += chunk.size();
 		return SinkResultType::NEED_MORE_INPUT;
 	}
 	SinkFinalizeType Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
 	                          OperatorSinkFinalizeInput &input) const override {
+		input.global_state.Cast<SharePointWriteGlobalState>().rows.Finish();
 		return SinkFinalizeType::READY;
 	}
 	bool IsSink() const override { return true; }
@@ -372,7 +368,7 @@ public:
 	                                 OperatorSourceInput &input) const override {
 		auto &g = sink_state->Cast<SharePointWriteGlobalState>();
 		duckdb_compat::SetChildCardinality(chunk, 1);
-		chunk.SetValue(0, 0, Value::BIGINT(NumericCast<int64_t>(g.affected_count)));
+		chunk.SetValue(0, 0, Value::BIGINT(NumericCast<int64_t>(g.rows.Count())));
 		return SourceResultType::FINISHED;
 	}
 	bool IsSource() const override { return true; }
@@ -381,9 +377,8 @@ private:
 	std::shared_ptr<HttpAuthParams> auth_params_;
 	std::string site_id_;
 	std::string list_id_;
-	idx_t num_table_cols_;
 	std::vector<std::string> column_names_;
-	std::vector<idx_t> update_col_physical_indices_;
+	std::vector<optional_idx> value_columns_;
 };
 
 // -------------------------------------------------------------------------------------------------
@@ -440,8 +435,9 @@ void SharePointSchemaEntry::Alter(duckdb::CatalogTransaction transaction, duckdb
 }
 
 void SharePointSchemaEntry::Scan(duckdb::ClientContext &context, duckdb::CatalogType type, const std::function<void(duckdb::CatalogEntry &)> &callback) {
+	QueryScope query(context);
 	if (type == duckdb::CatalogType::TABLE_ENTRY) {
-		std::lock_guard<std::mutex> lock(tables_mutex);
+		const auto lock = LockInQuery(tables_mutex);
 		if (!tables_loaded) {
 			LoadTables();
 			tables_loaded = true;
@@ -454,7 +450,7 @@ void SharePointSchemaEntry::Scan(duckdb::ClientContext &context, duckdb::Catalog
 
 void SharePointSchemaEntry::Scan(duckdb::CatalogType type, const std::function<void(duckdb::CatalogEntry &)> &callback) {
 	if (type == duckdb::CatalogType::TABLE_ENTRY) {
-		std::lock_guard<std::mutex> lock(tables_mutex);
+		const auto lock = LockInQuery(tables_mutex);
 		if (!tables_loaded) {
 			LoadTables();
 			tables_loaded = true;
@@ -470,8 +466,9 @@ void SharePointSchemaEntry::DropEntry(duckdb::ClientContext &context, duckdb::Dr
 }
 
 duckdb::optional_ptr<duckdb::CatalogEntry> SharePointSchemaEntry::GetEntry(duckdb::CatalogTransaction transaction, duckdb::CatalogType type, const std::string &name) {
+	QueryScope query(transaction);
 	if (type == duckdb::CatalogType::TABLE_ENTRY) {
-		std::lock_guard<std::mutex> lock(tables_mutex);
+		const auto lock = LockInQuery(tables_mutex);
 		if (!tables_loaded) {
 			LoadTables();
 			tables_loaded = true;
@@ -485,8 +482,9 @@ duckdb::optional_ptr<duckdb::CatalogEntry> SharePointSchemaEntry::GetEntry(duckd
 }
 
 duckdb::optional_ptr<duckdb::CatalogEntry> SharePointSchemaEntry::LookupEntry(duckdb::CatalogTransaction transaction, const duckdb::EntryLookupInfo &lookup_info) {
+	QueryScope query(transaction);
 	if (lookup_info.GetCatalogType() == duckdb::CatalogType::TABLE_ENTRY) {
-		std::lock_guard<std::mutex> lock(tables_mutex);
+		const auto lock = LockInQuery(tables_mutex);
 		if (!tables_loaded) {
 			LoadTables();
 			tables_loaded = true;
@@ -669,7 +667,7 @@ duckdb::TableFunction SharePointTableEntry::GetScanFunction(duckdb::ClientContex
 
 	bind_data = std::move(scan_bind_data);
 
-	duckdb::TableFunction table_function("sharepoint_list_scan", {}, SharePointListScan,
+	duckdb::TableFunction table_function("sharepoint_list_scan", {}, InQuery<&SharePointListScan>,
 	                                     nullptr, GraphJsonArrayScanState::Init, SharePointListScanInitLocal);
 	table_function.projection_pushdown = true;
 	table_function.get_bind_info = SharePointListScanGetBindInfo;
@@ -788,6 +786,7 @@ duckdb::PhysicalOperator &SharePointCatalog::PlanInsert(duckdb::ClientContext &c
 	if (!plan) {
 		throw duckdb::InvalidInputException("INSERT requires a source (VALUES or SELECT)");
 	}
+	RefuseReturning(op.return_chunk, "an INSERT into");
 
 	auto &sp_table = op.table.Cast<SharePointTableEntry>();
 
@@ -815,6 +814,7 @@ duckdb::PhysicalOperator &SharePointCatalog::PlanDelete(duckdb::ClientContext &c
                                                          duckdb::LogicalDelete &op,
                                                          duckdb::PhysicalOperator &plan) {
 	auto &sp_table = op.table.Cast<SharePointTableEntry>();
+	RefuseReturning(op.return_chunk, "a DELETE from");
 
 	// BindRowIdColumns injects the virtual "rowid" (COLUMN_IDENTIFIER_ROW_ID) into
 	// the scan and records its resolved physical chunk index in op.expressions[0].
@@ -840,30 +840,39 @@ duckdb::PhysicalOperator &SharePointCatalog::PlanUpdate(duckdb::ClientContext &c
                                                          duckdb::PhysicalOperator &plan) {
 	auto &sp_table = op.table.Cast<SharePointTableEntry>();
 
-	// Collect column names in physical order
-	const idx_t num_table_cols = op.table.GetColumns().PhysicalColumnCount();
-	std::vector<std::string> col_names;
-	col_names.reserve(num_table_cols);
-	for (const auto &col : op.table.GetColumns().Physical()) {
-		col_names.push_back(duckdb_compat::Str(col.Name()));
-	}
+	RefuseReturning(op.return_chunk, "an UPDATE of");
 
-	// Collect physical indices of updated columns (op.columns is a vector<PhysicalIndex>)
-	std::vector<idx_t> update_col_indices;
-	update_col_indices.reserve(op.columns.size());
-	for (const auto &phys_idx : op.columns) {
-		update_col_indices.push_back(phys_idx.index);
+	std::vector<std::string> all_names;
+	for (const auto &col : op.table.GetColumns().Physical()) {
+		all_names.push_back(duckdb_compat::Str(col.Name()));
+	}
+	std::vector<std::string> col_names;
+	std::vector<duckdb::optional_idx> value_columns;
+	for (idx_t i = 0; i < op.columns.size(); i++) {
+		const auto &col_name = all_names[op.columns[i].index];
+		if (col_name == "id") {
+			throw duckdb::BinderException("The id of an item in a SharePoint list cannot be changed");
+		}
+		col_names.push_back(col_name);
+		auto &value = *op.expressions[i];
+		value_columns.push_back(value.GetExpressionType() == duckdb::ExpressionType::VALUE_DEFAULT
+		                            ? duckdb::optional_idx()
+		                            : duckdb::optional_idx(duckdb_compat::ReferenceIndex(value.Cast<duckdb::BoundReferenceExpression>())));
 	}
 
 	auto &upd_op = planner.Make<PhysicalSharePointUpdate>(
 	    op.types, sp_table.GetAuthParams(), site_id_, sp_table.GetListId(),
-	    num_table_cols, std::move(col_names), std::move(update_col_indices), op.estimated_cardinality);
+	    std::move(col_names), std::move(value_columns), op.estimated_cardinality);
 	upd_op.children.push_back(plan);
 	return upd_op;
 }
 
 duckdb::unique_ptr<duckdb::LogicalOperator> SharePointCatalog::BindCreateIndex(duckdb::Binder &binder, duckdb::CreateStatement &stmt, duckdb::TableCatalogEntry &table, duckdb::unique_ptr<duckdb::LogicalOperator> plan) {
 	throw duckdb::NotImplementedException("CREATE INDEX is not supported on SharePoint catalogs");
+}
+
+duckdb::unique_ptr<duckdb::LogicalOperator> SharePointCatalog::BindAlterAddIndex(duckdb::Binder &, duckdb::TableCatalogEntry &, duckdb::unique_ptr<duckdb::LogicalOperator>, duckdb::unique_ptr<duckdb::CreateIndexInfo>, duckdb::unique_ptr<duckdb::AlterTableInfo>) {
+	throw duckdb::NotImplementedException("ALTER TABLE ... ADD PRIMARY KEY or UNIQUE is not supported on SharePoint catalogs");
 }
 
 void SharePointCatalog::DropSchema(duckdb::ClientContext &context, duckdb::DropInfo &info) {

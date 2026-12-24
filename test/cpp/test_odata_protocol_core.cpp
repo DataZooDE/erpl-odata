@@ -170,7 +170,25 @@ TEST_CASE("Input parameters are escaped as OData string literals", "[odata_url_h
         const std::map<std::string, std::string> params{{"Customer", "x')/Other('y"}};
         const auto result = formatter.addParams(base, params).ToString();
 
-        REQUIRE(result.find("(Customer='x'')/Other(''y')") != std::string::npos);
+        REQUIRE(result.find("(Customer='x'')%2FOther(''y')") != std::string::npos);
+    }
+
+    SECTION("what a path cannot carry is percent-encoded")
+    {
+        const auto path = [&](const std::string &value) { return formatter.addParams(base, {{"P 1", value}}).ToPathQuery(); };
+        REQUIRE(path("a b") == "/Service/Report(P%201='a%20b')/Set");
+        REQUIRE(path("a&b/c?d+e=f#g%") == "/Service/Report(P%201='a%26b%2Fc%3Fd%2Be%3Df%23g%25')/Set");
+        REQUIRE(path("\xC3\xBC\n") == "/Service/Report(P%201='%C3%BC%0A')/Set");
+        REQUIRE(path("a-b_c.d~e,f;g:h@i!j$k(l)*") == "/Service/Report(P%201='a-b_c.d~e,f;g:h@i!j$k(l)*')/Set");
+    }
+
+    SECTION("a link of the service that has the parameters already stays as it is, however they are encoded")
+    {
+        const std::map<std::string, std::string> params{{"Customer", "a b'c"}};
+        for (const std::string link : {"http://svc/Service/Report(Customer='a%20b''c')/Set?$skiptoken=2",
+                                       "http://svc/Service/Report(Customer=%27a%20b%27%27c%27)/Set?$skiptoken=2"}) {
+            REQUIRE(formatter.addParams(erpl_web::HttpUrl(link), params).ToString() == link);
+        }
     }
 
     SECTION("an empty value is an empty string literal, not a bare key")

@@ -1,4 +1,5 @@
 #include "business_central_functions.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "business_central_secret.hpp"
 #include "business_central_client.hpp"
@@ -95,7 +96,7 @@ static void BcShowCompaniesScan(ClientContext &context, TableFunctionInput &data
 TableFunctionSet CreateBcShowCompaniesFunction() {
     TableFunctionSet set("bc_show_companies");
 
-    TableFunction func({}, DATAZOO_GUARD(ERPL_ODATA_BANNER, BcShowCompaniesScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, BcShowCompaniesBind), BcShowCompaniesInitGlobalState);
+    TableFunction func({}, ERPL_CALLBACK(BcShowCompaniesScan), ERPL_CALLBACK(BcShowCompaniesBind), InQuery<&BcShowCompaniesInitGlobalState>);
     duckdb_compat::AddNamedParameter(func, "secret", LogicalType::VARCHAR);
 
     set.AddFunction(func);
@@ -183,7 +184,7 @@ static void BcShowEntitiesScan(ClientContext &context, TableFunctionInput &data,
 TableFunctionSet CreateBcShowEntitiesFunction() {
     TableFunctionSet set("bc_show_entities");
 
-    TableFunction func({}, DATAZOO_GUARD(ERPL_ODATA_BANNER, BcShowEntitiesScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, BcShowEntitiesBind), BcShowEntitiesInitGlobalState);
+    TableFunction func({}, ERPL_CALLBACK(BcShowEntitiesScan), ERPL_CALLBACK(BcShowEntitiesBind), InQuery<&BcShowEntitiesInitGlobalState>);
     duckdb_compat::AddNamedParameter(func, "secret", LogicalType::VARCHAR);
 
     set.AddFunction(func);
@@ -315,7 +316,7 @@ static void BcDescribeScan(ClientContext &context, TableFunctionInput &data, Dat
 TableFunctionSet CreateBcDescribeFunction() {
     TableFunctionSet set("bc_describe");
 
-    TableFunction func({LogicalType::VARCHAR}, DATAZOO_GUARD(ERPL_ODATA_BANNER, BcDescribeScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, BcDescribeBind), BcDescribeInitGlobalState);
+    TableFunction func({LogicalType::VARCHAR}, ERPL_CALLBACK(BcDescribeScan), ERPL_CALLBACK(BcDescribeBind), InQuery<&BcDescribeInitGlobalState>);
     duckdb_compat::AddNamedParameter(func, "secret", LogicalType::VARCHAR);
     duckdb_compat::AddNamedParameter(func, "company", LogicalType::VARCHAR);
 
@@ -391,7 +392,7 @@ static unique_ptr<FunctionData> BcReadBind(
         // (companies(id)/$metadata) at bind time when current_response is still null.
         HttpParams http_params;
         http_params.url_encode = false;
-        auto http_client = std::make_shared<HttpClient>(http_params);
+        auto http_client = std::make_shared<HttpSender>(http_params);
         HttpUrl es_url(entity_set_url);
         ODataUrlCodec::ensureJsonFormat(es_url);
         auto odata_client = std::make_shared<ODataEntitySetClient>(http_client, es_url, auth_info.auth_params);
@@ -470,7 +471,7 @@ static double BcReadProgress(ClientContext &context, const FunctionData *bind_da
 TableFunctionSet CreateBcReadFunction() {
     TableFunctionSet set("bc_read");
 
-    TableFunction func({LogicalType::VARCHAR}, DATAZOO_GUARD(ERPL_ODATA_BANNER, BcReadScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, BcReadBind), BcReadInitGlobalState);
+    TableFunction func({LogicalType::VARCHAR}, ERPL_CALLBACK(BcReadScan), ERPL_CALLBACK(BcReadBind), InQuery<&BcReadInitGlobalState>);
     duckdb_compat::AddNamedParameter(func, "secret", LogicalType::VARCHAR);
     duckdb_compat::AddNamedParameter(func, "company", LogicalType::VARCHAR);
     duckdb_compat::AddNamedParameter(func, "expand", LogicalType::VARCHAR);

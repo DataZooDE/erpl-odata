@@ -128,6 +128,10 @@ public:
     std::vector<RecordedRequest> Requests() const;
     std::vector<RecordedRequest> RequestsFor(const std::string &path) const;
     std::size_t RequestCount() const;
+
+    // Waits until `count` requests, to `path` if it is given, have arrived. False if that takes too long: the query that should send
+    // them has failed.
+    bool WaitForRequests(std::size_t count = 1, const std::string &path = std::string()) const;
     void ClearRequests();
 
 private:

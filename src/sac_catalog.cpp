@@ -6,7 +6,7 @@
 #include "sac_url_builder.hpp"
 #include "sac_generic_bind_data.hpp"
 #include "graph_output_utils.hpp"
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_send.hpp"
 #include "odata_content.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "telemetry.hpp"
@@ -29,7 +29,7 @@ SacCatalogService::SacCatalogService(
     // Create OData service client for metadata queries
     auto base_url = SacUrlBuilder::BuildODataServiceRootUrl(tenant, region);
     HttpUrl url(base_url);
-    auto http_client = std::make_shared<HttpClient>();
+    auto http_client = std::make_shared<HttpSender>();
     catalog_client_ = std::make_shared<ODataServiceClient>(http_client, url, auth_params);
     catalog_client_->SetODataVersionDirectly(ODataVersion::V4);
 }
@@ -154,8 +154,8 @@ duckdb::TableFunctionSet CreateSacShowModelsFunction() {
     
     duckdb::TableFunction func(
         {},  // No parameters
-        SacShowModelsScan,
-        SacShowModelsBind
+        InQuery<&SacShowModelsScan>,
+        InQuery<&SacShowModelsBind>
     );
 
     // Add optional named parameter for secret name
@@ -228,8 +228,8 @@ duckdb::TableFunctionSet CreateSacShowStoriesFunction() {
     
     duckdb::TableFunction func(
         {},  // No parameters
-        SacShowStoriesScan,
-        SacShowStoriesBind
+        InQuery<&SacShowStoriesScan>,
+        InQuery<&SacShowStoriesBind>
     );
 
     duckdb_compat::AddNamedParameter(func, "secret", duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR));
@@ -322,8 +322,8 @@ duckdb::TableFunctionSet CreateSacGetModelInfoFunction() {
     
     duckdb::TableFunction func(
         {duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR)},  // model_id
-        SacGetModelInfoScan,
-        SacGetModelInfoBind
+        InQuery<&SacGetModelInfoScan>,
+        InQuery<&SacGetModelInfoBind>
     );
 
     duckdb_compat::AddNamedParameter(func, "secret", duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR));
@@ -408,8 +408,8 @@ duckdb::TableFunctionSet CreateSacGetStoryInfoFunction() {
     
     duckdb::TableFunction func(
         {duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR)},  // story_id
-        SacGetStoryInfoScan,
-        SacGetStoryInfoBind
+        InQuery<&SacGetStoryInfoScan>,
+        InQuery<&SacGetStoryInfoBind>
     );
 
     duckdb_compat::AddNamedParameter(func, "secret", duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR));

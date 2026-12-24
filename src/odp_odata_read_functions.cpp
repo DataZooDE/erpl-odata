@@ -1,4 +1,5 @@
 #include "odp_odata_read_functions.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "odp_odata_read_bind_data.hpp"
 #include "odata_read_functions.hpp"
@@ -86,7 +87,7 @@ duckdb::unique_ptr<duckdb::FunctionData> OdpODataReadBind(duckdb::ClientContext 
         // Handle other exceptions with context
         ERPL_TRACE_ERROR("ODP_ODATA_READ_BIND", "Binding failed: " + std::string(e.what()));
         throw duckdb::InvalidInputException("Failed to bind ODP OData function for URL: " + entity_set_url + 
-            ". Error: " + std::string(e.what()));
+            ". Error: " + erpl_odata::ReasonOf(e));
     }
 }
 
@@ -206,9 +207,9 @@ duckdb::TableFunctionSet CreateOdpODataReadFunction() {
     // Main function: odp_odata_read(entity_set_url)
     duckdb::TableFunction odp_read_function(
         {duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR)},  // entity_set_url parameter
-        OdpODataReadScan, 
-        OdpODataReadBind,
-        OdpODataReadInitGlobalState
+        InQuery<&OdpODataReadScan>,
+        InQuery<&OdpODataReadBind>,
+        InQuery<&OdpODataReadInitGlobalState>
     );
     
     // Projection is pushed down and genuinely honoured: the column selection is stored on

@@ -261,6 +261,9 @@ CREATE SECRET datasphere (
 );
 ```
 
+The first query opens a browser for the login. Later the login is renewed with its refresh token, without a browser, until SAP
+refuses that.
+
 2) Explore spaces and assets:
 
 ```sql

@@ -1,7 +1,7 @@
 #include "duckdb_argument_helper.hpp"
 #include "duckdb_compat.hpp"
 #include "odata_read_functions.hpp"
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_send.hpp"
 #include "odata_client.hpp"
 #include "odata_edm.hpp"
 
@@ -487,7 +487,7 @@ static void ODataDescribeScan(
                 ? bind_data.service_client->GetMetadata()
                 : bind_data.entity_client->GetMetadata();
         } catch (const std::exception& e) {
-            throw InvalidInputException("Failed to fetch metadata: " + std::string(e.what()));
+            throw InvalidInputException("Failed to fetch metadata: " + erpl_odata::ReasonOf(e));
         }
         
         // Build result row
@@ -522,7 +522,7 @@ static void ODataDescribeScan(
 TableFunctionSet CreateODataDescribeFunction() {
     TableFunctionSet describe_func("odata_describe");
     
-    TableFunction describe_function({LogicalTypeId::VARCHAR}, DATAZOO_GUARD(ERPL_ODATA_BANNER, ODataDescribeScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, ODataDescribeBind));
+    TableFunction describe_function({LogicalTypeId::VARCHAR}, ERPL_CALLBACK(ODataDescribeScan), ERPL_CALLBACK(ODataDescribeBind));
     describe_function.init_global = ScanRowCursorState::Init;
     duckdb_compat::AddNamedParameter(describe_function, "secret", LogicalTypeId::VARCHAR);
     

@@ -1,4 +1,5 @@
 #include "graph_excel_catalog.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "graph_excel_client.hpp"
 #include "graph_write_helpers.hpp"
@@ -158,8 +159,7 @@ struct ExcelWriteGlobalState : public duckdb::GlobalSinkState {
 	std::string file_path;
 	std::string table_name;
 	std::string drive_id;
-	idx_t affected_count = 0;
-	std::mutex lock;
+	RowsWritten rows;
 
 	ExcelWriteGlobalState(std::shared_ptr<HttpAuthParams> ap,
 	                      std::string fp, std::string tn, std::string di)
@@ -195,19 +195,19 @@ public:
 	duckdb::SinkResultType Sink(duckdb::ExecutionContext &context,
 	                            duckdb::DataChunk &chunk,
 	                            duckdb::OperatorSinkInput &input) const override {
+		QueryScope query(context.client);
 		auto &g = input.global_state.Cast<ExcelWriteGlobalState>();
 		// Build 2-D array JSON for this chunk and POST to the add rows endpoint
 		const std::string rows_json = DataChunkToExcelAddRowsBody(chunk, column_names_);
 		GraphExcelClient client(g.auth_params);
-		const idx_t added = client.AddTableRows(g.file_path, g.table_name, rows_json, g.drive_id);
-		std::lock_guard<std::mutex> lk(g.lock);
-		g.affected_count += added;
+		g.rows.Many([&] { return client.AddTableRows(g.file_path, g.table_name, rows_json, g.drive_id, g.rows.Count()); });
 		return duckdb::SinkResultType::NEED_MORE_INPUT;
 	}
 
 	duckdb::SinkFinalizeType Finalize(duckdb::Pipeline &pipeline, duckdb::Event &event,
 	                                  duckdb::ClientContext &context,
 	                                  duckdb::OperatorSinkFinalizeInput &input) const override {
+		input.global_state.Cast<ExcelWriteGlobalState>().rows.Finish();
 		return duckdb::SinkFinalizeType::READY;
 	}
 
@@ -222,7 +222,7 @@ public:
 	                                         duckdb::OperatorSourceInput &input) const override {
 		auto &g = sink_state->Cast<ExcelWriteGlobalState>();
 		duckdb_compat::SetChildCardinality(chunk, 1);
-		chunk.SetValue(0, 0, duckdb::Value::BIGINT(static_cast<int64_t>(g.affected_count)));
+		chunk.SetValue(0, 0, duckdb::Value::BIGINT(static_cast<int64_t>(g.rows.Count())));
 		return duckdb::SourceResultType::FINISHED;
 	}
 	bool IsSource() const override { return true; }
@@ -280,8 +280,9 @@ void ExcelSchemaEntry::Alter(duckdb::CatalogTransaction, duckdb::AlterInfo &) {
 
 void ExcelSchemaEntry::Scan(duckdb::ClientContext &context, duckdb::CatalogType type,
                              const std::function<void(duckdb::CatalogEntry &)> &callback) {
+	QueryScope query(context);
 	if (type == duckdb::CatalogType::TABLE_ENTRY) {
-		std::lock_guard<std::mutex> lock(tables_mutex_);
+		const auto lock = LockInQuery(tables_mutex_);
 		if (!tables_loaded_) {
 			LoadTables();
 			tables_loaded_ = true;
@@ -294,7 +295,7 @@ void ExcelSchemaEntry::Scan(duckdb::ClientContext &context, duckdb::CatalogType 
 
 void ExcelSchemaEntry::Scan(duckdb::CatalogType type, const std::function<void(duckdb::CatalogEntry &)> &callback) {
 	if (type == duckdb::CatalogType::TABLE_ENTRY) {
-		std::lock_guard<std::mutex> lock(tables_mutex_);
+		const auto lock = LockInQuery(tables_mutex_);
 		if (!tables_loaded_) {
 			LoadTables();
 			tables_loaded_ = true;
@@ -311,8 +312,9 @@ void ExcelSchemaEntry::DropEntry(duckdb::ClientContext &, duckdb::DropInfo &) {
 
 duckdb::optional_ptr<duckdb::CatalogEntry> ExcelSchemaEntry::LookupEntry(duckdb::CatalogTransaction transaction,
                                                                            const duckdb::EntryLookupInfo &lookup_info) {
+	QueryScope query(transaction);
 	if (lookup_info.GetCatalogType() == duckdb::CatalogType::TABLE_ENTRY) {
-		std::lock_guard<std::mutex> lock(tables_mutex_);
+		const auto lock = LockInQuery(tables_mutex_);
 		if (!tables_loaded_) {
 			LoadTables();
 			tables_loaded_ = true;
@@ -447,7 +449,7 @@ duckdb::TableFunction ExcelTableEntry::GetScanFunction(duckdb::ClientContext &,
 
 	bind_data = std::move(scan_data);
 
-	duckdb::TableFunction fn("excel_table_scan", {}, ExcelTableScan, nullptr,
+	duckdb::TableFunction fn("excel_table_scan", {}, InQuery<&ExcelTableScan>, nullptr,
 	                         GraphJsonArrayScanState::Init, ExcelTableScanInitLocal);
 	fn.projection_pushdown = true;
 	fn.get_bind_info = ExcelTableScanGetBindInfo;
@@ -543,6 +545,9 @@ duckdb::PhysicalOperator &ExcelCatalog::PlanInsert(duckdb::ClientContext &contex
 	if (!plan) {
 		throw duckdb::InvalidInputException("INSERT requires a source (VALUES or SELECT)");
 	}
+	if (op.return_chunk) {
+		throw duckdb::NotImplementedException("RETURNING is not supported for an INSERT into an attached workbook: read the table again");
+	}
 
 	auto &excel_table = op.table.Cast<ExcelTableEntry>();
 
@@ -579,6 +584,10 @@ duckdb::unique_ptr<duckdb::LogicalOperator> ExcelCatalog::BindCreateIndex(duckdb
                                                                             duckdb::TableCatalogEntry &,
                                                                             duckdb::unique_ptr<duckdb::LogicalOperator>) {
 	throw duckdb::NotImplementedException("CREATE INDEX is not supported on Excel workbook catalogs");
+}
+
+duckdb::unique_ptr<duckdb::LogicalOperator> ExcelCatalog::BindAlterAddIndex(duckdb::Binder &, duckdb::TableCatalogEntry &, duckdb::unique_ptr<duckdb::LogicalOperator>, duckdb::unique_ptr<duckdb::CreateIndexInfo>, duckdb::unique_ptr<duckdb::AlterTableInfo>) {
+	throw duckdb::NotImplementedException("ALTER TABLE ... ADD PRIMARY KEY or UNIQUE is not supported on Excel workbook catalogs");
 }
 
 void ExcelCatalog::DropSchema(duckdb::ClientContext &, duckdb::DropInfo &) {

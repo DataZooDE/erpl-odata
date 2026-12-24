@@ -1,6 +1,7 @@
+#include "http_send.hpp"
 #include "duckdb/function/table_function.hpp"
 
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_types.hpp"
 #include "odata_edm.hpp"
 #include "odata_expand_parser.hpp"
 #include "odata_read_functions.hpp"
@@ -39,7 +40,7 @@ duckdb::InvalidInputException ConvertHttpErrorToUserFriendly(const std::runtime_
                                                            const std::string& url,
                                                            const std::string& service_type,
                                                            const std::string& discovery_function) {
-    std::string error_msg = e.what();
+    std::string error_msg = erpl_odata::ReasonOf(e);
     
     if (error_msg.find("HTTP 404") != std::string::npos) {
         return duckdb::InvalidInputException(service_type + " service not found at URL: " + url + 

@@ -291,13 +291,7 @@ TEST_CASE("two SELECT * scans of one call each see every row", "[odata_e2e][pagi
     REQUIRE(duckdb_compat::ResultValue(*result, 0, 0).GetValue<int64_t>() == 16);
 }
 
-// The OData clients wrapped their HTTP client in CachingHttpClient, a process-wide 30s
-// response cache keyed on method + URL + body hash - credentials are NOT part of the key.
-// Nothing that repeats ever reached it (DoMetadataHttpGet bypasses it because the EDM is
-// cached separately, and ProbeUrl builds its own bare client), so its only traffic was
-// nextLink pages, each fetched once: a 0% hit rate with 100% retention. The one time the
-// key did match was the dangerous one - the same page URL fetched under two different
-// credentials, where the second caller was served the first caller's rows.
+// There once was a response cache that did not look at credentials: the second user got the first one's rows.
 TEST_CASE("a page fetched under different credentials is not served from cache",
           "[odata_e2e][security]") {
     ODataTestServer server;

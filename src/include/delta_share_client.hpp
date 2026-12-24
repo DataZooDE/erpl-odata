@@ -1,9 +1,10 @@
 #pragma once
 
 #include "delta_share_types.hpp"
-#include "datazoo/oauth2/http_client.hpp"
-#include "datazoo/oauth2/timeout_http_client.hpp"
+#include "http_types.hpp"
+#include "http_send.hpp"
 #include "yyjson.hpp"
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -40,7 +41,7 @@ public:
 
 private:
     DeltaShareProfile profile_;
-    shared_ptr<TimeoutHttpClient> http_client_;
+    HttpSender http_client_;
 
     // Helper methods for URL building and request execution
     string BuildUrl(const string& path) const;
@@ -51,12 +52,12 @@ private:
     DeltaShareResponse ExecuteGet(const string& endpoint, const HeaderMap& headers = {});
     DeltaShareResponse ExecutePost(const string& endpoint, const string& body = "", const HeaderMap& headers = {});
 
+    // Reads every page of a list. `what`: shares, schemas or tables. An answer that is no such list is an error, not an empty one.
+    void List(const string &endpoint, const string &what, const std::function<void(yyjson_val *item, const string &name)> &add);
+
     // Response parsing helpers
     DeltaTableMetadata ParseMetadataResponse(const string& ndjson_content);
     vector<DeltaFileReference> ParseQueryResponse(const string& ndjson_content);
-    vector<DeltaShareInfo> ParseSharesResponse(const string& json_content);
-    vector<DeltaSchemaInfo> ParseSchemasResponse(const string& json_content, const string& share_name);
-    vector<DeltaTableInfo> ParseTablesResponse(const string& json_content, const string& share_name, const string& schema_name);
 
     // Internal NDJSON and file reference parsing
     DeltaFileReference ParseFileReference(yyjson_val* file_obj) const;

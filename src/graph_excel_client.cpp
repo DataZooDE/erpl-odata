@@ -1,4 +1,6 @@
 #include "graph_excel_client.hpp"
+#include "graph_write_helpers.hpp"
+#include "http_send.hpp"
 #include "graph_client.hpp"
 #include "tracing.hpp"
 #include "yyjson.hpp"
@@ -331,7 +333,7 @@ std::vector<std::string> GraphExcelClient::GetTableColumnsByPath(const std::stri
 // Extract the workbook-session-id from a createSession response JSON
 
 SessionPollPolicy::SessionPollPolicy()
-    : sleep_for([](std::chrono::milliseconds duration) { std::this_thread::sleep_for(duration); }),
+    : sleep_for([](std::chrono::milliseconds duration) { SleepInQuery(duration); }),
       now([] { return std::chrono::steady_clock::now(); }) {
 }
 
@@ -613,42 +615,9 @@ static std::string CreateWorkbookSession(GraphClient &graph_client, const std::s
 
 
 idx_t GraphExcelClient::AddTableRows(const std::string &file_path, const std::string &table_name,
-                                      const std::string &rows_json, const std::string &drive_id)
+                                      const std::string &rows_json, const std::string &drive_id, idx_t written_before)
 {
-    GraphClient graph_client(auth_params, "GRAPH_EXCEL");
-
-    const std::string item_url  = ResolveWorkbookItemUrl(file_path, drive_id);
-    const std::string wb_url    = GraphExcelUrlBuilder::BuildWorkbookUrl(item_url);
-
-    // Create a persistent workbook session (required for write operations per Graph best practices)
-    const std::string session_id =
-        CreateWorkbookSession(graph_client, wb_url, file_path, SessionPollPolicy{});
-
-    ERPL_TRACE_DEBUG("GRAPH_EXCEL", "Created workbook session: " + session_id);
-
-    // Session header — required for all write operations per Graph best practices
-    std::map<std::string, std::string> session_headers = {{"workbook-session-id", session_id}};
-
-    // RAII: close session on scope exit (even if rows/add fails)
-    const std::string close_session_url = GraphExcelUrlBuilder::BuildCloseSessionUrl(wb_url);
-    struct SessionGuard {
-        GraphClient &client;
-        const std::string &close_url;
-        const std::map<std::string, std::string> &headers;
-        ~SessionGuard() noexcept {
-            try {
-                client.PostWithHeaders(close_url, "{}", headers);
-            } catch (...) {
-                // Best-effort close; swallow errors during teardown
-            }
-        }
-    } guard{graph_client, close_session_url, session_headers};
-
-    // POST rows to the table
-    const std::string rows_add_url = GraphExcelUrlBuilder::BuildTableRowsAddUrl(wb_url, table_name);
-    graph_client.PostWithHeaders(rows_add_url, rows_json, session_headers);
-
-    // Count the rows added from the rows_json (count top-level array elements)
+    // Count the rows in rows_json (count top-level array elements)
     idx_t row_count = 0;
     {
         duckdb_yyjson::yyjson_doc *doc = duckdb_yyjson::yyjson_read(rows_json.c_str(), rows_json.size(), 0);
@@ -660,6 +629,45 @@ idx_t GraphExcelClient::AddTableRows(const std::string &file_path, const std::st
             }
             duckdb_yyjson::yyjson_doc_free(doc);
         }
+    }
+    bool on_their_way = false;
+    try {
+        GraphClient graph_client(auth_params, "GRAPH_EXCEL");
+
+        const std::string item_url  = ResolveWorkbookItemUrl(file_path, drive_id);
+        const std::string wb_url    = GraphExcelUrlBuilder::BuildWorkbookUrl(item_url);
+
+        // Create a persistent workbook session (required for write operations per Graph best practices)
+        const std::string session_id =
+            CreateWorkbookSession(graph_client, wb_url, file_path, SessionPollPolicy{});
+
+        ERPL_TRACE_DEBUG("GRAPH_EXCEL", "Created workbook session: " + session_id);
+
+        // Session header — required for all write operations per Graph best practices
+        std::map<std::string, std::string> session_headers = {{"workbook-session-id", session_id}};
+
+        // RAII: close session on scope exit (even if rows/add fails)
+        const std::string close_session_url = GraphExcelUrlBuilder::BuildCloseSessionUrl(wb_url);
+        struct SessionGuard {
+            GraphClient &client;
+            const std::string &close_url;
+            const std::map<std::string, std::string> &headers;
+            ~SessionGuard() noexcept {
+                CleanUpScope clean_up;
+                try {
+                    client.PostWithHeaders(close_url, "{}", headers);
+                } catch (...) {
+                    // Best-effort close; swallow errors during teardown
+                }
+            }
+        } guard{graph_client, close_session_url, session_headers};
+
+        // POST rows to the table
+        on_their_way = true;
+        const std::string rows_add_url = GraphExcelUrlBuilder::BuildTableRowsAddUrl(wb_url, table_name);
+        graph_client.PostWithHeaders(rows_add_url, rows_json, session_headers);
+    } catch (const std::exception &e) {
+        ThrowAfterWriting(e, written_before, on_their_way ? row_count : 0);
     }
     return row_count;
 }
@@ -686,6 +694,7 @@ idx_t GraphExcelClient::DeleteTableRowsMatchingColumn(const std::string &file_pa
         const std::string &close_url;
         const std::map<std::string, std::string> &headers;
         ~SessionGuard() noexcept {
+            CleanUpScope clean_up;
             try { client.PostWithHeaders(close_url, "{}", headers); } catch (...) {}
         }
     } guard{graph_client, close_session_url, session_headers};
@@ -731,9 +740,15 @@ idx_t GraphExcelClient::DeleteTableRowsMatchingColumn(const std::string &file_pa
 
     // Delete from highest index down to avoid shifting
     std::sort(matching_indices.rbegin(), matching_indices.rend());
+    idx_t deleted = 0;
     for (idx_t row_idx : matching_indices) {
         const std::string del_url = GraphExcelUrlBuilder::BuildTableRowDeleteUrl(wb_url, table_name, row_idx);
-        graph_client.DeleteWithHeaders(del_url, session_headers);
+        try {
+            graph_client.DeleteWithHeaders(del_url, session_headers);
+        } catch (const std::exception &e) {
+            ThrowAfterWriting(e, deleted, 1, "deleted");
+        }
+        deleted++;
         ERPL_TRACE_DEBUG("GRAPH_EXCEL", "Deleted row at index " + std::to_string(row_idx));
     }
 

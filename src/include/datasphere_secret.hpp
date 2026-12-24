@@ -1,8 +1,8 @@
 #pragma once
 
 #include "duckdb/main/secret/secret_manager.hpp"
-#include "datazoo/oauth2/oauth2_flow_v2.hpp"
-#include "datazoo/oauth2/http_client.hpp"
+#include "datazoo/oauth2/token_answer.hpp"
+#include "http_types.hpp"
 
 namespace erpl_web {
 
@@ -62,24 +62,21 @@ public:
     // Get token from secret (with automatic refresh if needed)
     static std::string GetToken(duckdb::ClientContext &context, const duckdb::KeyValueSecret *kv_secret);
     
-    // Refresh tokens and update secret
-    static void RefreshTokens(duckdb::ClientContext &context, const duckdb::KeyValueSecret *kv_secret);
-    
-    // Check if token is valid
-    static bool IsTokenValid(const duckdb::KeyValueSecret *kv_secret);
+    // The same as a login for requests. If a service refuses the token of client credentials, a request goes on with a new one.
+    static std::shared_ptr<HttpAuthParams> Login(duckdb::ClientContext &context, const duckdb::KeyValueSecret *kv_secret);
     
     // Update secret with new tokens
     static void UpdateSecretWithTokens(
         duckdb::ClientContext &context, 
         const duckdb::KeyValueSecret *kv_secret,
-        const OAuth2Tokens &tokens
+        const datazoo::oauth2::TokenAnswer &tokens
     );
     
 private:
     // Helper functions
     static bool HasValidCachedToken(const duckdb::KeyValueSecret *kv_secret);
     static std::string GetCachedToken(const duckdb::KeyValueSecret *kv_secret);
-    static OAuth2Tokens PerformOAuth2Flow(duckdb::ClientContext &context, const duckdb::KeyValueSecret *kv_secret);
+    static datazoo::oauth2::TokenAnswer PerformOAuth2Flow(duckdb::ClientContext &context, const duckdb::KeyValueSecret *kv_secret);
 };
 
 // Unified auth retrieval utilities

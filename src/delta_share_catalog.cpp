@@ -1,4 +1,5 @@
 #include "delta_share_catalog.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "delta_share_client.hpp"
 #include "delta_share_types.hpp"
@@ -334,7 +335,7 @@ DeltaShareShowTablesBind(ClientContext &context, TableFunctionBindInput &input,
 static TableFunctionSet CreateDeltaShareShowSharesFunctionInternal() {
 	TableFunctionSet function_set("delta_share_show_shares");
 
-	duckdb::TableFunction func({LogicalTypeId::VARCHAR}, DATAZOO_GUARD(ERPL_ODATA_BANNER, DeltaShareShowSharesScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, DeltaShareShowSharesBind));
+	duckdb::TableFunction func({LogicalTypeId::VARCHAR}, ERPL_CALLBACK(DeltaShareShowSharesScan), ERPL_CALLBACK(DeltaShareShowSharesBind));
 	func.init_global = DeltaShareRowCursorState::Init;
 
 	function_set.AddFunction(func);
@@ -345,7 +346,7 @@ static TableFunctionSet CreateDeltaShareShowSchemasFunctionInternal() {
 	TableFunctionSet function_set("delta_share_show_schemas");
 
 	duckdb::TableFunction func({LogicalTypeId::VARCHAR, LogicalTypeId::VARCHAR},
-							   DATAZOO_GUARD(ERPL_ODATA_BANNER, DeltaShareShowSchemasScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, DeltaShareShowSchemasBind));
+							   ERPL_CALLBACK(DeltaShareShowSchemasScan), ERPL_CALLBACK(DeltaShareShowSchemasBind));
 	func.init_global = DeltaShareRowCursorState::Init;
 
 	function_set.AddFunction(func);
@@ -356,7 +357,7 @@ static TableFunctionSet CreateDeltaShareShowTablesFunctionInternal() {
 	TableFunctionSet function_set("delta_share_show_tables");
 
 	duckdb::TableFunction func({LogicalTypeId::VARCHAR, LogicalTypeId::VARCHAR, LogicalTypeId::VARCHAR},
-							   DATAZOO_GUARD(ERPL_ODATA_BANNER, DeltaShareShowTablesScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, DeltaShareShowTablesBind));
+							   ERPL_CALLBACK(DeltaShareShowTablesScan), ERPL_CALLBACK(DeltaShareShowTablesBind));
 	func.init_global = DeltaShareRowCursorState::Init;
 
 	function_set.AddFunction(func);

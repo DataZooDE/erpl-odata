@@ -1,4 +1,5 @@
 #include "graph_sharepoint_copy.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "graph_sharepoint_client.hpp"
 #include "graph_excel_secret.hpp"
@@ -6,7 +7,6 @@
 #include "tracing.hpp"
 #include "duckdb/function/copy_function.hpp"
 #include "duckdb/common/exception.hpp"
-#include <mutex>
 #include <string>
 #include <vector>
 
@@ -58,8 +58,7 @@ struct SharePointListCopyBindData : public FunctionData {
 // ------------------------------------------------------------------
 
 struct SharePointListCopyGlobalState : public GlobalFunctionData {
-    std::mutex mutex;
-    idx_t      row_count = 0;
+    RowsWritten rows;
 };
 
 // ------------------------------------------------------------------
@@ -140,15 +139,10 @@ static void SharePointListCopySink(
     GraphSharePointClient sp_client(bind.auth_params);
     const std::vector<std::string> col_names(bind.column_names.begin(), bind.column_names.end());
 
-    idx_t rows_written = 0;
     for (idx_t row = 0; row < input.size(); row++) {
         const std::string fields_json = DataChunkRowToSharePointFieldsJson(input, row, col_names);
-        sp_client.CreateListItem(bind.site_id, bind.list_id, fields_json);
-        rows_written++;
+        gstate.rows.One([&] { sp_client.CreateListItem(bind.site_id, bind.list_id, fields_json); });
     }
-
-    std::lock_guard<std::mutex> lock(gstate.mutex);
-    gstate.row_count += rows_written;
 }
 
 static void SharePointListCopyCombine(
@@ -166,9 +160,10 @@ static void SharePointListCopyFinalize(
     GlobalFunctionData &gstate_p)
 {
     const auto &bind   = bind_data_p.Cast<SharePointListCopyBindData>();
-    const auto &gstate = gstate_p.Cast<SharePointListCopyGlobalState>();
+    auto &gstate = gstate_p.Cast<SharePointListCopyGlobalState>();
+    gstate.rows.Finish();
     ERPL_TRACE_INFO("GRAPH_SHAREPOINT",
-                    "Inserted " + std::to_string(gstate.row_count) +
+                    "Inserted " + std::to_string(gstate.rows.Count()) +
                     " items into list '" + bind.list_id + "' on site '" + bind.site_id + "'");
 }
 
@@ -178,14 +173,14 @@ static void SharePointListCopyFinalize(
 
 void RegisterSharePointListCopyFunction(duckdb::ExtensionLoader &loader) {
     CopyFunction fn("graph_sharepoint_list");
-    fn.copy_to_bind              = SharePointListCopyBind;
-    fn.copy_to_initialize_global = SharePointListCopyInitializeGlobal;
-    fn.copy_to_initialize_local  = SharePointListCopyInitializeLocal;
-    fn.copy_to_sink              = SharePointListCopySink;
+    fn.copy_to_bind              = InQuery<&SharePointListCopyBind>;
+    fn.copy_to_initialize_global = InQuery<&SharePointListCopyInitializeGlobal>;
+    fn.copy_to_initialize_local  = InQuery<&SharePointListCopyInitializeLocal>;
+    fn.copy_to_sink              = InQuery<&SharePointListCopySink>;
     // DuckDB 2.0 requires a combine callback for parallel COPY even though
     // this writer accumulates no thread-local state to combine.
-    fn.copy_to_combine           = SharePointListCopyCombine;
-    fn.copy_to_finalize          = SharePointListCopyFinalize;
+    fn.copy_to_combine           = InQuery<&SharePointListCopyCombine>;
+    fn.copy_to_finalize          = InQuery<&SharePointListCopyFinalize>;
 
     loader.RegisterFunction(std::move(fn));
 }

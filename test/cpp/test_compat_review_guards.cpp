@@ -145,8 +145,7 @@ TEST_CASE("compat dispatch prefers new shapes and keeps old fallbacks", "[compat
     };
     auto and_tree = dc::detail::FoldConjunction(dc::FilterExpressionNode::Kind::CONJUNCTION_AND,
                                                 children, optional, convert);
-    REQUIRE(and_tree.has_value());
-    REQUIRE(and_tree->children.size() == 1);
+    REQUIRE_FALSE(and_tree.has_value()); // whoever may leave out a hint does so before, as ODataPredicatePushdownHelper
     REQUIRE_FALSE(dc::detail::FoldConjunction(dc::FilterExpressionNode::Kind::CONJUNCTION_OR,
                                               children, optional, convert).has_value());
 }

@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cctype>
 #include "odata_url_helpers.hpp"
+#include "http_send.hpp"
 #include "odata_text_scanning.hpp"
 #include "yyjson.hpp"
 #include <sstream>
@@ -25,7 +26,7 @@ std::string LowercaseAscii(const std::string &value)
 }  // namespace
 
 namespace {
-// Process-wide, like HttpTlsPolicy: this is a session knob, and the guard is called from
+// Process-wide, like TlsSettings: this is a session knob, and the guard is called from
 // deep inside URL construction where no ClientContext is in scope.
 std::atomic<bool> g_custom_service_urls_allowed{false};
 }  // namespace
@@ -153,10 +154,7 @@ void RequireSecureOrLoopbackUrl(const std::string &url, const std::string &what)
         return;
     }
 
-    // Note: bracketed IPv6 is deliberately NOT accepted. HttpUrl's host class excludes
-    // ':', so "http://[::1]:8080" parses with host "[" and could never be dialled -
-    // advertising it as a supported loopback form would be advertising something that
-    // does not work.
+    // The IPv6 loopback address is deliberately NOT accepted: nobody has asked for it here.
     if (host == "localhost" || host == "127.0.0.1") {
         return;
     }
@@ -170,10 +168,10 @@ void RequireSecureOrLoopbackUrl(const std::string &url, const std::string &what)
 
 
 
-std::shared_ptr<HttpClient> CreateODataHttpClient() {
+std::shared_ptr<HttpSender> CreateODataHttpClient() {
     HttpParams http_params;
     http_params.url_encode = false;
-    return std::make_shared<HttpClient>(http_params);
+    return std::make_shared<HttpSender>(http_params);
 }
 
 std::string ODataUrlResolver::resolveMetadataUrl(const HttpUrl &request_url,
@@ -356,11 +354,9 @@ HttpUrl InputParametersFormatter::addParams(const HttpUrl &url,
         const auto &value = kv.second;
         if (!first) params_string += ",";
         first = false;
-        if (IsUnquotedParameterLiteral(value)) {
-            params_string += key + "=" + value;
-        } else {
-            params_string += key + "='" + EscapeSingleQuotes(value) + "'";
-        }
+        // Encoded here, as only here is known what a value is: a slash or an ampersand of it would else end the segment.
+        params_string += erpl_odata::EncodePathPart(key) + "=";
+        params_string += IsUnquotedParameterLiteral(value) ? value : "'" + erpl_odata::EncodePathPart(EscapeSingleQuotes(value)) + "'";
     }
     params_string += ")";
 
@@ -371,12 +367,10 @@ HttpUrl InputParametersFormatter::addParams(const HttpUrl &url,
         new_path += params_string + "/Set";
     }
 
-    std::string params_without_set = params_string;
-    if (params_without_set.length() >= 4 && params_without_set.substr(params_without_set.length() - 4) == "/Set") {
-        params_without_set = params_without_set.substr(0, params_without_set.length() - 4);
-    }
-    if (current_path.find(params_without_set) != std::string::npos) {
-        return url; // avoid duplicates
+    // The service's link to the next page has them already, perhaps encoded in another way.
+    const auto decoded = [](const std::string &text) { return erpl_odata::DecodeQueryPart(text, false); };
+    if (decoded(current_path).find(decoded(params_string)) != std::string::npos) {
+        return url;
     }
     modified_url.Path(new_path);
     return modified_url;
@@ -545,13 +539,11 @@ static inline bool has_format_param(const std::string &query) {
 }
 
 std::string ODataUrlCodec::encodeQueryValue(const std::string &value) {
-    // DuckDB v1.5+: encode_query_component moved to top-level namespace
-    return duckdb_httplib_openssl::encode_query_component(value, false);
+    return erpl_odata::EncodeQueryPart(value, false);
 }
 
 std::string ODataUrlCodec::decodeQueryValue(const std::string &value) {
-    // DuckDB v1.5+: decode_query_component moved to top-level namespace
-    return duckdb_httplib_openssl::decode_query_component(value, false);
+    return erpl_odata::DecodeQueryPart(value, false);
 }
 
 void ODataUrlCodec::ensureJsonFormat(HttpUrl &url) {
@@ -720,7 +712,7 @@ std::string ODataUrlCodec::normalizeExpand(const std::string &expand_value) {
 // place encoding happens. That is the point: values used to be encoded by whoever produced
 // them and then re-emitted raw here, so a caller's %20 came back out as a literal space.
 // On OData paths that splits the request line, because every OData request sets
-// url_encode = false and httplib writes the target verbatim (GitHub #227).
+// url_encode = false and the target goes out verbatim (GitHub #227).
 //
 // The rules differ per option because OData puts structure inside some values:
 //

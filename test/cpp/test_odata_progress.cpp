@@ -16,7 +16,7 @@
 #include <sstream>
 #include <string>
 
-using erpl_web::HttpClient;
+using erpl_web::HttpSender;
 using erpl_web::HttpParams;
 using erpl_web::HttpUrl;
 using erpl_web::ODataEntitySetClient;
@@ -90,7 +90,7 @@ TEST_CASE("progress reflects rows emitted, not rows counted twice", "[odata_prog
                                                        entity_url + "?$format=json&$skiptoken=2")));
 
     HttpParams params;
-    auto http_client = std::make_shared<HttpClient>(params);
+    auto http_client = std::make_shared<HttpSender>(params);
     auto client = std::make_shared<ODataEntitySetClient>(http_client, HttpUrl(entity_url), nullptr);
     client->SetODataVersionDirectly(ODataVersion::V4);
 

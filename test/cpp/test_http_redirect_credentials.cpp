@@ -6,12 +6,12 @@
 #include "catch.hpp"
 #include "duckdb.hpp"
 
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_send.hpp"
 #include "odata_test_server.hpp"
 
 #include <string>
 
-using erpl_web::HttpClient;
+using erpl_web::HttpSender;
 using erpl_web::HttpMethod;
 using erpl_web::HttpParams;
 using erpl_web::HttpRequest;
@@ -27,7 +27,7 @@ TEST_CASE("a cross-origin redirect strips every credential header", "[http_redir
     origin.OnPath("/start", CannedResponse::Error(302).WithHeader("Location", destination.Url("/landed")));
 
     HttpParams params;
-    HttpClient client(params);
+    HttpSender client(params);
 
     HttpRequest request(HttpMethod::GET, HttpUrl(origin.Url("/start")));
     request.headers["Authorization"] = "Bearer token-value";

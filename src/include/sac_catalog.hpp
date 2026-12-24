@@ -1,7 +1,7 @@
 #pragma once
 
 #include "duckdb.hpp"
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_types.hpp"
 #include "odata_client.hpp"
 #include <memory>
 #include <vector>

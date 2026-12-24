@@ -68,11 +68,17 @@ A companion property annotated `sap:semantics="entity-counter"` (conventionally
 `ODQ_ENTITYCNTR`) orders the records within a package; where one record is changed more than once
 in a delta, the highest counter is the winning image.
 
-> **Unverified against a live system.** The exact set of marker values, and their per-provider
-> spelling, is SAP-side behaviour that could not be exercised here (no ODP system or credentials
-> were available during this work). `'D'` for delete is well established; treat the rest as
-> indicative and confirm against your own provider before relying on it. Prefer testing for
-> "is it a delete" (`ODQ_CHANGEMODE = 'D'`) over enumerating every other value.
+Measured on the ABAP trial system A4H with a CDS view and `delta.changeDataCapture.automatic` (`scripts/sap/odp_fixture.py delta`):
+
+| Row | `ODQ_CHANGEMODE` | Other columns |
+|---|---|---|
+| initial load | `''`, `ODQ_ENTITYCNTR` 0 | complete |
+| updated | `'U'` | complete, new values |
+| **inserted** | `'U'`, too | complete |
+| deleted | `'D'` | only the key; the others are empty or 0 |
+
+So an insert cannot be told from an update there: merge by key. Other providers (BW extractors, SAP's own delta-capable extractors) were not
+measured. Prefer testing for "is it a delete" (`ODQ_CHANGEMODE = 'D'`) over enumerating every other value.
 
 ### Consuming a change stream correctly
 

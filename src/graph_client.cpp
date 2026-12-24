@@ -57,11 +57,11 @@ void GraphClient::SetLoopbackBaseUrlForTest(const std::string &url) {
     if (!url.empty()) {
         const HttpUrl parsed(url);
         const auto port = parsed.Port();
-        if (parsed.Scheme() != "http" || parsed.Host() != "127.0.0.1" || port.empty() ||
+        if ((parsed.Scheme() != "http" && parsed.Scheme() != "https") || parsed.Host() != "127.0.0.1" || port.empty() ||
             parsed.Path() != "/v1.0" || !parsed.Username().empty() || !parsed.Password().empty() ||
             !parsed.Query().empty() || !parsed.Fragment().empty() || !parsed.IsWireSafeTarget() ||
             std::stoul(port) == 0 || std::stoul(port) > 65535) {
-            throw std::invalid_argument("Graph test base URL must be a 127.0.0.1 HTTP endpoint with a port");
+            throw std::invalid_argument("Graph test base URL must be a 127.0.0.1 endpoint with a port");
         }
     }
     std::lock_guard<std::mutex> guard(graph_base_url_mutex);
@@ -132,7 +132,7 @@ static void GraphCheckResponse(const std::unique_ptr<HttpResponse> &response,
             error_msg += ": " + response->Content().substr(0, 500);
         }
         ERPL_TRACE_ERROR(trace_component, error_msg);
-        throw duckdb::IOException(error_msg);
+        throw duckdb::IOException({{"status_code", std::to_string(code)}}, error_msg);
     }
 }
 
@@ -161,7 +161,7 @@ std::string GraphClient::GetServerSuppliedUrl(const std::string &url, const std:
     // not a safer fallback, it is just a different unknown. The one guarantee is that no
     // path out of here attaches credentials to a URL whose origin was not established.
     // Enforced HERE, not at the Graph call sites: a URL carrying CR/LF or a space is
-    // injected into the request line, which httplib writes without validating.
+    // injected into the request line, which the transport writes without validating.
     //
     // Every GRAPH follower of a service-supplied link goes through this function. It is NOT
     // the only such seam in the extension. The others, each carrying its own check:

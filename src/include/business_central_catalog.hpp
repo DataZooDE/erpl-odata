@@ -30,7 +30,7 @@
 
 #include "odata_catalog.hpp"
 #include "odata_client.hpp"
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_types.hpp"
 
 #include <unordered_map>
 #include <mutex>
@@ -125,6 +125,7 @@ public:
     duckdb::PhysicalOperator &PlanDelete(duckdb::ClientContext &context, duckdb::PhysicalPlanGenerator &planner, duckdb::LogicalDelete &op, duckdb::PhysicalOperator &plan) override;
     duckdb::PhysicalOperator &PlanUpdate(duckdb::ClientContext &context, duckdb::PhysicalPlanGenerator &planner, duckdb::LogicalUpdate &op, duckdb::PhysicalOperator &plan) override;
     duckdb::unique_ptr<duckdb::LogicalOperator> BindCreateIndex(duckdb::Binder &binder, duckdb::CreateStatement &stmt, duckdb::TableCatalogEntry &table, duckdb::unique_ptr<duckdb::LogicalOperator> plan) override;
+    duckdb::unique_ptr<duckdb::LogicalOperator> BindAlterAddIndex(duckdb::Binder &binder, duckdb::TableCatalogEntry &table, duckdb::unique_ptr<duckdb::LogicalOperator> plan, duckdb::unique_ptr<duckdb::CreateIndexInfo> create_info, duckdb::unique_ptr<duckdb::AlterTableInfo> alter_info) override;
     void DropSchema(duckdb::ClientContext &context, duckdb::DropInfo &info) override;
 
     // BC-specific accessors used by BcTableEntry::GetScanFunction and BcTransaction

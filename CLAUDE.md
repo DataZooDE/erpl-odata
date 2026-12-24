@@ -86,11 +86,16 @@ make release    # Full reconfigure + release build
 - `make test_debug` - Run all SQL tests (SQLLogicTests)
 - `make test` - Run all tests (release mode)
 - `make test_cpp` - Run C++ unit tests with a writable, isolated HOME under build/release/test_home. The binary loads the statically linked erpl_odata once.
-- `make test_debug_sap` - Run SAP-specific tests against the local A4H sandbox. The ODP
+- `make test_e2e` - What users see of the HTTP client (`test/e2e/test_*.py`): requests on the wire,
+  answers, redirects, error texts, broken connections. Runs the release CLI with the loadable extension
+  against servers on the loopback interface; needs `make release`, python3 and the `openssl` command.
+  Not run by CI. The bare SQL runner cannot do this: it reports an HTTP error as a skipped test.
+- `make test_debug_sap` - Run SAP-specific tests against the local A4H sandbox; `ERPL_SAP_PASSWORD` (user DEVELOPER) must be set. The ODP
   cases need a **provisioned ODP service**, which a stock system does not have, so they
   are gated on `ERPL_SAP_ODP_SERVICE` / `ERPL_SAP_ODP_ENTITY_SET` and skip with a stated
   reason when those are unset:
   `make test_debug_sap ERPL_SAP_ODP_SERVICE=Z_ODP_BW_1_SRV ERPL_SAP_ODP_ENTITY_SET=FactsOf0D_NW_C01`.
+  `make test_sap_odp` creates such a service and runs only the ODP cases.
   Pass them through the target rather than exporting them by hand: sqllogictest's
   `require-env` skips only when `getenv` returns null, so an **empty but exported**
   variable runs the ODP cases and fails them. The target omits the variables entirely
@@ -107,13 +112,13 @@ make release    # Full reconfigure + release build
   `ERPL_SAP_PASSWORD` exported in the environment replaces the A4H default password; the
   shell expands it, so make never echoes it. Check it first when the sandbox's DEVELOPER
   password was changed: every live file logs on, and repeated failed logons lock the user.
-- `make test_oauth2` - Build and run **datazoo-oauth2's own Catch2 suite**, which no build of
+- `make test_oauth2` - Build and run **datazoo-http's own Catch2 suite**, which no build of
   this repo used to run. Its cmake target is guarded on the submodule being the *top-level*
   project (`NOT DATAZOO_OAUTH2_HAS_PARENT`), and erpl-odata `add_subdirectory()`s it - so the
-  guard was always false, the suite was never compiled, and the only coverage of
-  `OAuth2CallbackHandler::ValidateState` (the CSRF defence of the authorization_code flow),
-  the PKCE/state token generator and the callback error page's HTML escaping ran nowhere.
-  This target configures the submodule standalone in `build/datazoo-oauth2-tests`, which is
+  guard was always false, the suite was never compiled, and the only coverage of the state
+  check of a browser login (its CSRF defence), the PKCE/state token generator and the
+  callback error page's HTML escaping ran nowhere.
+  This target configures the submodule standalone in `build/datazoo-http-tests`, which is
   the configuration that guard already supports, so nothing in the submodule changes. It
   needs **Catch2 3** on the system and fails loudly if the binary was not produced - a silent
   skip is what hid this for so long. Wired into CI as the `oauth2-unit-tests` job, which is
@@ -574,7 +579,7 @@ Before writing new code:
 4. **Minimize code footprint** by extracting and sharing utilities
 
 Common reusable components in this extension:
-- `HttpClient` - All HTTP requests should use this base client
+- `HttpSender` - every request goes through it (`http_send.hpp`), in a `QueryScope`
 - `ODataContent` - Response parsing; reuse for new OData-like services
 - `SecretProvider` - Authentication; extend for new secret types
 - `ODataEntitySetResponse` - Response handling; adapt for similar APIs
@@ -1082,11 +1087,18 @@ This project currently targets **DuckDB v1.5.6 and 2.0** (check `.github/workflo
 
 ### Core Module Organization
 
-#### 1. **HTTP Layer** (`datazoo-oauth2/src/http_client.cpp`, `timeout_http_client.cpp`)
-- Owned by the `datazoo-oauth2` submodule, not `src/`; low-level HTTP request/response handling on top of cpp-httplib
-- Character set detection and conversion via charset_converter
-- Timeout management and keep-alive pooling
-- Returns consistent HttpResponse objects with headers, status, content
+#### 1. **HTTP Layer** (`http_types`, `http_send`, `oauth_tokens`, `charset_converter`)
+See `docs/design/datazoo-http-move.md`. There is one way out of the extension: `HttpSender::SendRequest`, or for tokens
+`oauth_tokens.hpp`. Both go over the `datazoo-http` submodule, which owns sockets, TLS, pools, retries and the token store.
+- **http_types.cpp/hpp** - URLs, requests, answers and credentials as values, no sockets
+- **http_send.cpp/hpp** - `HttpSender` (redirects, error texts, trace), `QueryScope`, TLS settings
+- **oauth_tokens.cpp/hpp** - client credentials, refresh and browser login for Microsoft Entra and SAP
+
+**Every callback of DuckDB that can send needs a `QueryScope`.** It gives the request the query that can cancel it, DuckDB's
+HTTP log, and the check of `enable_external_access`. Without one the request is refused. Register a callback as
+`ERPL_CALLBACK(Fn)` or `InQuery<&Fn>`; in catalog entry points, operators and lambdas write `QueryScope query(context);` first.
+Never keep it longer than the callback. `test/cpp/test_external_access.cpp` goes through every registered function: add new ones
+there. In a loop that waits, use `SleepInQuery`, not `std::this_thread::sleep_for`, so that Ctrl-C ends it.
 
 #### 2. **OData Support** (multiple modules)
 - **odata_client.cpp/hpp** - Base OData client with version detection (V2 vs V4)
@@ -1123,7 +1135,7 @@ This project currently targets **DuckDB v1.5.6 and 2.0** (check `.github/workflo
 
 #### 6. **Authentication & Secrets**
 - **secret_functions.cpp/hpp** - DuckDB secret integration (CREATE SECRET)
-- **datazoo-oauth2/** (submodule) - OAuth2 authorization_code and client_credentials flows, the local redirect/callback server, browser launching, callback handling and token structures (`oauth2_flow_v2`, `oauth2_server`, `oauth2_browser`, `oauth2_callback_handler`, `oauth2_types`). Its own tests run with `make test_oauth2`.
+- **oauth_tokens.cpp/hpp** - every token request and the browser login, over `datazoo::oauth2` of the **datazoo-http/** submodule. Its own tests run with `make test_oauth2`.
 
 #### 7. **HTTP Functions** (`web_functions.cpp/hpp`)
 - Implements `http_get()`, `http_head()`, `http_post()`, `http_put()`, `http_patch()`, `http_delete()`
@@ -1184,7 +1196,7 @@ HTTP responses are parsed into `ODataContent` objects that provide both raw cont
 4. Add secret/authentication handling if needed
 5. Register functions in extension entry point
 6. Create test file in `test/sql/` with appropriate fixtures
-7. Reuse `HttpClient` and `SecretProvider` abstractions where possible
+7. Reuse `HttpSender` and `SecretProvider` abstractions where possible
 
 ## Testing Considerations
 
@@ -1687,31 +1699,34 @@ The ODP tests need a real ODP OData service. A stock ABAP system has none, and S
 classes; the model registration and hub activation live in `CL_RSODP_ODATA_ODP_OUT_GA`,
 which is driven by the SEGW guided-activity UI.
 
-`scripts/sap/zcl_odp_provision.abap` does the same three steps headlessly:
+`scripts/sap/odp_fixture.py` sets up everything the ODP tests need, from the files beside it, and can be run again at any time:
+
+```bash
+export ERPL_SAP_PASSWORD=...     # user DEVELOPER; needs uv, which fetches erpl-adt
+make setup_sap_odp               # table with 250 rows, CDS view, classes, the two OData services; checks them at the end
+make test_sap_odp                # setup, the three ODP tests, then the delta test with real changes
+```
+
+It creates in `$TMP`: table `ZJR_ODP_DATA`, CDS view `ZJR_ODP_V` (ODP `ZJRODPVSQL$F`), classes `ZCL_ODP_DATA` (puts the 250 rows back),
+`ZCL_ODP_CHANGE` (one update, one insert, one delete) and `ZCL_ODP_PROVISION`, services `Z_ODP_FCT_SRV` and `Z_ODP_DL2_SRV` with the entity
+set `FactsOfZJRODPVSQL`. `odp_fixture.py delta` loads, changes the table in SAP, reads the delta, merges it and compares the copy with SAP; with
+`ERPL_RFC_EXTENSION` (erpl_rfc for DuckDB 1.5.5) row by row with the table read over RFC. `check`, `reset` and `change` are single steps.
+
+`ZCL_ODP_PROVISION` does without the UI:
 
 1. `CL_RSODP_ODATA_GENERATOR->GENERATE_CLASSES` — generate MPC/DPC
 2. `/IWBEP/IF_REGISTER_MDL_SERVICE->REGISTER_SERVICE` — register model + service (backend)
 3. `/IWFND/CL_MGW_ACTIVATION_API->ACTIVATE_SERVICE` — add to the Gateway hub and activate the ICF node
 
-Run it with [erpl-adt](https://github.com/DataZooDE/erpl-adt):
+**Rules for the shared sandbox:**
 
-```bash
-export SAP_PASSWORD=...
-erpl-adt object create --type CLAS/OC --name ZCL_ODP_PROVISION --package '$TMP' \
-    --description 'ODP provisioning'
-erpl-adt source write ZCL_ODP_PROVISION --type CLAS --file scripts/sap/zcl_odp_provision.abap
-erpl-adt activate ZCL_ODP_PROVISION
-erpl-adt object run ZCL_ODP_PROVISION      # -> generate rc=0 / register OK / activate OK
-```
-
-Then point the tests at it:
-
-```bash
-make test_debug_sap ERPL_SAP_ODP_SERVICE=Z_ODP_FCT_SRV \
-                    ERPL_SAP_ODP_ENTITY_SET=FactsOfZJRODPVSQL \
-                    ERPL_SAP_ODP_DELTA_SERVICE=Z_ODP_DL2_SRV \
-                    ERPL_SAP_ODP_DELTA_ENTITY_SET=FactsOfZJRODPVSQL
-```
+- Five wrong passwords lock the user, and nothing unlocks it by itself. The script and the make targets try the password once before anything else.
+- A user may have 100 HTTP sessions, each living 30 minutes; beyond that ADT fails with *"Service cannot be reached"* for everybody who works
+  as that user. A request with a login but without the cookie `SAP_SESSIONID_*` opens one. The extension keeps the cookie
+  (`src/include/sap_sessions.hpp`, `test/e2e/test_sap_sessions.py`); a script or `curl` has to do it too, and to end with `/sap/public/bc/icf/logoff`.
+- `SAP_LOCK` names a file that is locked while the script runs, if others use the system as well.
+- SAP records a change for the ODP queues about five seconds later, and also for a queue opened in between: the first delta after a change of
+  the table may hold rows that the full load had already.
 
 The two ODP gates are deliberately separate. `ERPL_SAP_ODP_SERVICE` only needs *an* ODP
 service; `ERPL_SAP_ODP_DELTA_SERVICE` must name one whose CDS view is delta-capable, which

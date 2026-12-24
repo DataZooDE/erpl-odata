@@ -1,4 +1,5 @@
 #include "graph_teams_functions.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "graph_client.hpp"
 #include "graph_teams_client.hpp"
@@ -361,7 +362,7 @@ void GraphTeamsFunctions::ChannelMessagesScan(
 
 void GraphTeamsFunctions::Register(ExtensionLoader &loader) {
     {
-        TableFunction my_teams_func("graph_my_teams", {}, DATAZOO_GUARD(ERPL_ODATA_BANNER, MyTeamsScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, MyTeamsBind));
+        TableFunction my_teams_func("graph_my_teams", {}, ERPL_CALLBACK(MyTeamsScan), ERPL_CALLBACK(MyTeamsBind));
         duckdb_compat::AddNamedParameter(my_teams_func, "user", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(my_teams_func, "secret", LogicalType::VARCHAR);
         my_teams_func.init_global = GraphPagedScanState::Init;
@@ -381,7 +382,7 @@ void GraphTeamsFunctions::Register(ExtensionLoader &loader) {
         loader.RegisterFunction(std::move(info));
     }
     {
-        TableFunction team_channels_func("graph_teams_channels", {LogicalType::VARCHAR}, DATAZOO_GUARD(ERPL_ODATA_BANNER, TeamChannelsScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, TeamChannelsBind));
+        TableFunction team_channels_func("graph_teams_channels", {LogicalType::VARCHAR}, ERPL_CALLBACK(TeamChannelsScan), ERPL_CALLBACK(TeamChannelsBind));
         duckdb_compat::AddNamedParameter(team_channels_func, "secret", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(team_channels_func, "user", LogicalType::VARCHAR);
         team_channels_func.init_global = GraphPagedScanState::Init;
@@ -401,7 +402,7 @@ void GraphTeamsFunctions::Register(ExtensionLoader &loader) {
         loader.RegisterFunction(std::move(info));
     }
     {
-        TableFunction team_members_func("graph_teams_members", {LogicalType::VARCHAR}, DATAZOO_GUARD(ERPL_ODATA_BANNER, TeamMembersScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, TeamMembersBind));
+        TableFunction team_members_func("graph_teams_members", {LogicalType::VARCHAR}, ERPL_CALLBACK(TeamMembersScan), ERPL_CALLBACK(TeamMembersBind));
         duckdb_compat::AddNamedParameter(team_members_func, "secret", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(team_members_func, "user", LogicalType::VARCHAR);
         team_members_func.init_global = GraphPagedScanState::Init;
@@ -423,7 +424,7 @@ void GraphTeamsFunctions::Register(ExtensionLoader &loader) {
     {
         TableFunction channel_messages_func("graph_channel_messages",
             {LogicalType::VARCHAR, LogicalType::VARCHAR},
-            DATAZOO_GUARD(ERPL_ODATA_BANNER, ChannelMessagesScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, ChannelMessagesBind));
+            ERPL_CALLBACK(ChannelMessagesScan), ERPL_CALLBACK(ChannelMessagesBind));
         duckdb_compat::AddNamedParameter(channel_messages_func, "secret", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(channel_messages_func, "user", LogicalType::VARCHAR);
         channel_messages_func.init_global = GraphPagedScanState::Init;

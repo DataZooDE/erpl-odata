@@ -1,4 +1,5 @@
 #include "delta_share_scan.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "odata_url_helpers.hpp"
 
@@ -40,7 +41,7 @@ static unique_ptr<FunctionData> DeltaShareScanBind(ClientContext& context,
         // Load profile from local or remote path (HTTP/S3 supported via DuckDB FileSystem API)
         bind_data->profile = DeltaShareProfile::FromFile(context, input.inputs[0].GetValue<string>());
     } catch (const std::exception& e) {
-        throw InvalidInputException("Failed to load Delta Sharing profile: " + string(e.what()));
+        throw InvalidInputException("Failed to load Delta Sharing profile: " + ReasonOf(e));
     }
 
     bind_data->share = input.inputs[1].GetValue<string>();
@@ -56,7 +57,7 @@ static unique_ptr<FunctionData> DeltaShareScanBind(ClientContext& context,
         auto client = duckdb::make_shared_ptr<DeltaShareClient>(context, bind_data->profile);
         bind_data->metadata = client->GetTableMetadata(bind_data->share, bind_data->schema, bind_data->table);
     } catch (const std::exception& e) {
-        throw InvalidInputException("Failed to fetch Delta Sharing table metadata: " + string(e.what()));
+        throw InvalidInputException("Failed to fetch Delta Sharing table metadata: " + ReasonOf(e));
     }
 
     // Extract column names and types from Delta schema JSON
@@ -209,7 +210,7 @@ static unique_ptr<GlobalTableFunctionState> DeltaShareScanInitGlobal(ClientConte
             }
         }
     } catch (const std::exception& e) {
-        throw InvalidInputException("Failed to query Delta Sharing table: " + string(e.what()));
+        throw InvalidInputException("Failed to query Delta Sharing table: " + ReasonOf(e));
     }
 
     ERPL_TRACE_INFO("DELTA_SHARE_SCAN", "InitGlobal phase complete");
@@ -237,7 +238,7 @@ static unique_ptr<LocalTableFunctionState> DeltaShareScanInitLocal(ExecutionCont
         ERPL_TRACE_DEBUG("DELTA_SHARE_SCAN", "Per-thread HTTP client reference initialized");
     } catch (const std::exception& e) {
         ERPL_TRACE_ERROR("DELTA_SHARE_SCAN", "Failed to create per-thread HTTP client: " + string(e.what()));
-        throw InvalidInputException("Failed to create per-thread HTTP client: " + string(e.what()));
+        throw InvalidInputException("Failed to create per-thread HTTP client: " + ReasonOf(e));
     }
 
     ERPL_TRACE_DEBUG("DELTA_SHARE_SCAN", "InitLocal phase complete");
@@ -389,7 +390,7 @@ void DeltaShareFileReader::Open(duckdb::ClientContext& context, const std::strin
             failure = result->GetError();
         }
     } catch (const std::exception& e) {
-        failure = e.what();
+        failure = ReasonOf(e);
     }
 
     if (!failure.empty()) {
@@ -478,10 +479,10 @@ TableFunctionSet CreateDeltaShareScanFunction() {
     // - Scan phase: atomic lock-free work distribution via file index
     TableFunction scan_function(
         {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR},
-        DeltaShareScan,
-        DeltaShareScanBind,
-        DeltaShareScanInitGlobal,  // InitGlobal: metadata + file list
-        DeltaShareScanInitLocal);  // InitLocal: per-thread HTTP client
+        InQuery<&DeltaShareScan>,
+        InQuery<&DeltaShareScanBind>,
+        InQuery<&DeltaShareScanInitGlobal>,  // InitGlobal: metadata + file list
+        InQuery<&DeltaShareScanInitLocal>);  // InitLocal: per-thread HTTP client
 
     function_set.AddFunction(scan_function);
 

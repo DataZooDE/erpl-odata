@@ -1,4 +1,5 @@
 #include "duckdb/parser/parsed_data/attach_info.hpp"
+#include "http_send.hpp"
 #include "graph_sharepoint_storage.hpp"
 #include "graph_sharepoint_catalog.hpp"
 #include "graph_excel_secret.hpp"
@@ -109,7 +110,7 @@ static duckdb::unique_ptr<duckdb::TransactionManager> SharePointCreateTransactio
 
 SharePointStorageExtension::SharePointStorageExtension()
 {
-	attach = SharePointAttach;
+	attach = InQuery<&SharePointAttach>;
 	create_transaction_manager = SharePointCreateTransactionManager;
 }
 

@@ -2,6 +2,7 @@
 #include <iostream>
 #include <cstdlib>
 #include "catch.hpp"
+#include "http_send.hpp"
 #ifdef ODATA_TEST_HAS_LOADABLE_LIBRARY
 #include "duckdb_static_extension.h"
 #include "erpl_odata_extension.hpp"
@@ -43,6 +44,9 @@ int main(int argc, char *argv[]) {
 #endif
 
   std::cout << std::endl << "**** ERPL ODATA CPP Unit Tests ****" << std::endl << std::endl;
+
+  // Unit tests send without a query. Only in this build: see QueryScope.
+  erpl_odata::QueryScope::AllowRequestsWithoutQueryForTest(true);
 
   int result = Catch::Session().run( argc, argv );
   return result;

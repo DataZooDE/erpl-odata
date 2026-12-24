@@ -1,6 +1,6 @@
 #pragma once
 
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_types.hpp"
 #include "graph_client.hpp"
 #include <chrono>
 #include <functional>
@@ -204,7 +204,7 @@ public:
     // A workbook session is created, rows are appended, and the session is closed.
     // Returns the number of rows added.
     idx_t AddTableRows(const std::string &file_path, const std::string &table_name,
-                       const std::string &rows_json, const std::string &drive_id = "");
+                       const std::string &rows_json, const std::string &drive_id = "", idx_t written_before = 0);
 
     // Delete all rows where column col_index equals col_value.
     // Rows are deleted from highest index to lowest to avoid index shifting.

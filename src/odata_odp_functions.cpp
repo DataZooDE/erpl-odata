@@ -1,7 +1,7 @@
 #include "odata_odp_functions.hpp"
 #include "duckdb_compat.hpp"
 #include "tracing.hpp"
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_send.hpp"
 #include "odata_edm.hpp"
 #include "odata_client.hpp"
 #include "odata_url_helpers.hpp"
@@ -22,7 +22,7 @@ using duckdb::PostHogTelemetry;
 // SapODataShowBindData implementation
 // -------------------------------------------------------------------------------------------------
 
-SapODataShowBindData::SapODataShowBindData(std::shared_ptr<HttpClient> http_client, 
+SapODataShowBindData::SapODataShowBindData(std::shared_ptr<HttpSender> http_client, 
                                            std::shared_ptr<HttpAuthParams> auth_params,
                                            const std::string& base_url)
     : http_client(std::move(http_client))
@@ -60,7 +60,7 @@ void SapODataShowBindData::LoadServiceData() {
 // OdpODataShowBindData implementation
 // -------------------------------------------------------------------------------------------------
 
-OdpODataShowBindData::OdpODataShowBindData(std::shared_ptr<HttpClient> http_client, 
+OdpODataShowBindData::OdpODataShowBindData(std::shared_ptr<HttpSender> http_client, 
                                            std::shared_ptr<HttpAuthParams> auth_params,
                                            const std::string& base_url)
     : http_client(std::move(http_client))
@@ -84,7 +84,7 @@ void OdpODataShowBindData::LoadOdpServiceData() {
         // Create OData V2 client using the same approach as odata_sap_show
         HttpParams http_params;
         http_params.url_encode = false;  // Disable URL encoding for OData V2
-        auto odata_http_client = std::make_shared<HttpClient>(http_params);
+        auto odata_http_client = std::make_shared<HttpSender>(http_params);
         
         // Ensure $format=json and $expand=EntitySets just like odata_sap_show
         HttpUrl v2_url(v2_catalog_url);
@@ -134,7 +134,7 @@ static duckdb::unique_ptr<duckdb::FunctionData> SapODataShowBind(duckdb::ClientC
     
     HttpParams http_params;
     http_params.url_encode = false;
-    auto http_client = std::make_shared<HttpClient>(http_params);
+    auto http_client = std::make_shared<HttpSender>(http_params);
     
     auto bind_data = duckdb::make_uniq<SapODataShowBindData>(http_client, auth_params, base_url);
     
@@ -237,7 +237,7 @@ static duckdb::unique_ptr<duckdb::FunctionData> OdpODataShowBind(duckdb::ClientC
     
     HttpParams http_params;
     http_params.url_encode = false;
-    auto http_client = std::make_shared<HttpClient>(http_params);
+    auto http_client = std::make_shared<HttpSender>(http_params);
     
     auto bind_data = duckdb::make_uniq<OdpODataShowBindData>(http_client, auth_params, base_url);
     
@@ -612,7 +612,7 @@ void SapODataShowBindData::LoadV2Services() {
     // Create OData V2 client using the same approach as odata_read
     HttpParams http_params;
     http_params.url_encode = false;  // Disable URL encoding for OData V2
-    auto odata_http_client = std::make_shared<HttpClient>(http_params);
+    auto odata_http_client = std::make_shared<HttpSender>(http_params);
     
     // Ensure $format=json just like odata_read
     HttpUrl v2_url(v2_catalog_url);
@@ -645,7 +645,7 @@ void SapODataShowBindData::LoadV4Services() {
     // Create OData V4 client using the same approach as odata_read
     HttpParams http_params;
     http_params.url_encode = false;  // Disable URL encoding for OData V4
-    auto odata_http_client = std::make_shared<HttpClient>(http_params);
+    auto odata_http_client = std::make_shared<HttpSender>(http_params);
     
     // Build URL with expand parameter
     HttpUrl v4_url(v4_catalog_url);
@@ -887,8 +887,8 @@ duckdb::TableFunctionSet CreateODataSapShowFunction() {
     
     duckdb::TableFunction sap_odata_show(
         {duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR)},  // base_url parameter
-        SapODataShowScan, 
-        SapODataShowBind
+        InQuery<&SapODataShowScan>,
+        InQuery<&SapODataShowBind>
     );
     
     // Add named parameters for optional configuration
@@ -906,8 +906,8 @@ duckdb::TableFunctionSet CreateOdpODataShowFunction() {
     
     duckdb::TableFunction odp_odata_show(
         {duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR)},  // base_url parameter
-        OdpODataShowScan, 
-        OdpODataShowBind
+        InQuery<&OdpODataShowScan>,
+        InQuery<&OdpODataShowBind>
     );
     
     // Add named parameters for optional configuration

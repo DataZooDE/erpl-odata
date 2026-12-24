@@ -1,4 +1,5 @@
 #include "datasphere_catalog.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include <tuple>
 #include <set>
@@ -7,7 +8,6 @@
 #include "odata_client.hpp"
 #include "odata_content.hpp"
 #include "odata_edm.hpp"
-#include "datazoo/oauth2/oauth2_flow_v2.hpp"
 #include "datasphere_secret.hpp"
 #include "graph_output_utils.hpp"
 #include "duckdb/function/table_function.hpp"
@@ -23,8 +23,6 @@
 namespace erpl_web {
 
 using duckdb::PostHogTelemetry;
-
-// Centralized OAuth2 configuration holder (values will be populated from DuckDB secret)
 
 duckdb_yyjson::yyjson_val *RequireValidListingPage(const HttpResponse *response, const std::string &what,
                                                    int skip,
@@ -58,17 +56,9 @@ duckdb_yyjson::yyjson_val *RequireValidListingPage(const HttpResponse *response,
     return root;
 }
 
-OAuth2Config GetDatasphereOAuth2Config() {
-    // Do not hardcode environment parameters; they will be supplied via DuckDB secret
-    OAuth2Config config;
-    return config;
-}
-
-// Centralized function to get or refresh OAuth2 token
-std::string GetOrRefreshDatasphereToken(duckdb::ClientContext &context, OAuth2Config &config,
+// The login that the secret stands for
+std::shared_ptr<HttpAuthParams> DatasphereLogin(duckdb::ClientContext &context, DatasphereTenant &config,
                                         const std::string &secret_name) {
-    std::string access_token;
-
     // The secret is named by the caller. This used to be hardcoded to "datasphere" while
     // two binds parsed a `secret` named parameter that was never registered on any of these
     // functions - so the parameter could not be passed at all (the binder rejected it), and
@@ -96,21 +86,10 @@ std::string GetOrRefreshDatasphereToken(duckdb::ClientContext &context, OAuth2Co
     // Always populate config fields from secret for downstream URL construction/debug
     auto tenant_val = kv_secret->secret_map.find("tenant_name");
     auto data_center_val = kv_secret->secret_map.find("data_center");
-    auto scope_val = kv_secret->secret_map.find("scope");
-    auto redirect_uri_val = kv_secret->secret_map.find("redirect_uri");
     if (tenant_val != kv_secret->secret_map.end()) config.tenant_name = tenant_val->second.ToString();
     if (data_center_val != kv_secret->secret_map.end()) config.data_center = data_center_val->second.ToString();
-    if (scope_val != kv_secret->secret_map.end()) config.scope = scope_val->second.ToString();
-    if (redirect_uri_val != kv_secret->secret_map.end()) config.redirect_uri = redirect_uri_val->second.ToString();
 
-    if (DatasphereTokenManager::IsTokenValid(kv_secret)) {
-        access_token = DatasphereTokenManager::GetToken(context, kv_secret);
-    } else {
-        DatasphereTokenManager::RefreshTokens(context, kv_secret);
-        access_token = DatasphereTokenManager::GetToken(context, kv_secret);
-    }
-
-    return access_token;
+    return DatasphereTokenManager::Login(context, kv_secret);
 }
 
 namespace {
@@ -358,7 +337,7 @@ DatasphereDescribeBindData::DatasphereDescribeBindData(std::shared_ptr<ODataServ
 // change (it would start issuing metadata requests that never happen today) and is
 // deliberately not part of the #205 fix.
 std::vector<duckdb::Value> DatasphereDescribeBindData::FetchAssetExtendedMetadata(duckdb::ClientContext &context, 
-                                                                                   const OAuth2Config &config,
+                                                                                   const DatasphereTenant &config,
                                                                                    const std::shared_ptr<HttpAuthParams> &auth_params) {
     std::vector<duckdb::Value> extended_data;
     
@@ -514,7 +493,7 @@ std::string DatasphereDescribeBindData::FetchMetadataSummary(const std::string &
                                                            const std::string &service_origin) {
     try {
         // Create HTTP client for metadata fetch
-        auto http_client = std::make_shared<HttpClient>();
+        auto http_client = std::make_shared<HttpSender>();
 
         const auto credentials = CredentialsForServiceSuppliedUrl(metadata_url, service_origin,
                                                                   auth_params, "Relational metadata");
@@ -553,7 +532,7 @@ duckdb::Value DatasphereDescribeBindData::FetchDetailedAnalyticalSchema(const st
         ERPL_TRACE_DEBUG("DATASPHERE_CATALOG", "Fetching detailed analytical schema from: " + metadata_url);
         
         // Create HTTP client for metadata fetch
-        auto http_client = std::make_shared<HttpClient>();
+        auto http_client = std::make_shared<HttpSender>();
 
         const auto credentials = CredentialsForServiceSuppliedUrl(metadata_url, service_origin,
                                                                   auth_params, "Analytical metadata");
@@ -588,7 +567,7 @@ duckdb::Value DatasphereDescribeBindData::FetchDetailedAnalyticalSchema(const st
         
         ERPL_TRACE_INFO("DATASPHERE_CATALOG", "Constructed metadata endpoint URL: " + metadata_endpoint_url);
         
-        // Same client the rest of the OData stack uses; a default-constructed HttpClient
+        // Same client the rest of the OData stack uses; a default-constructed HttpSender
         // re-encodes the URL and mangles OData query options (GitHub #102).
         auto metadata_http_client = CreateODataHttpClient();
         
@@ -625,7 +604,7 @@ duckdb::Value DatasphereDescribeBindData::FetchDetailedAnalyticalSchema(const st
         
             } catch (const std::exception& e) {
         ERPL_TRACE_INFO("DATASPHERE_CATALOG", "Failed to fetch detailed analytical schema from " + metadata_url + ": " + std::string(e.what()));
-        return "Detailed schema fetch error: " + std::string(e.what());
+        return "Detailed schema fetch error: " + ReasonOf(e);
     }
 }
 
@@ -851,15 +830,12 @@ std::optional<duckdb::Value> DatasphereDescribeBindData::ParseDwaasRelationalSch
 void erpl_web::DatasphereDescribeBindData::LoadResourceDetails(duckdb::ClientContext &context) {
     try {
         // Get OAuth2 token using centralized function
-        erpl_web::OAuth2Config config = erpl_web::GetDatasphereOAuth2Config();
-        std::string access_token = erpl_web::GetOrRefreshDatasphereToken(context, config, secret_name);
+        DatasphereTenant config;
+        const auto auth_params = erpl_web::DatasphereLogin(context, config, secret_name);
         
         // Create HTTP client
-        auto http_client = std::make_shared<erpl_web::HttpClient>();
+        auto http_client = std::make_shared<erpl_web::HttpSender>();
         
-        // Create auth params with OAuth2 token
-        auto auth_params = std::make_shared<erpl_web::HttpAuthParams>();
-        auth_params->bearer_token = access_token;
     
         // Construct resource URL based on type
         std::string resource_url;
@@ -1058,7 +1034,7 @@ void erpl_web::DatasphereDescribeBindData::LoadResourceDetails(duckdb::ClientCon
                         ERPL_TRACE_ERROR("DATASPHERE_CATALOG", "Failed to parse catalog response: " + std::string(e.what()));
                         throw duckdb::IOException(
                             "Could not parse the Datasphere catalog response for %s '%s': %s",
-                            resource_type, resource_id, e.what());
+                            resource_type, resource_id, ReasonOf(e));
                     }
                 } else {
                     ERPL_TRACE_ERROR("DATASPHERE_CATALOG", "Failed to get catalog response");
@@ -1137,7 +1113,7 @@ void erpl_web::DatasphereDescribeBindData::LoadResourceDetails(duckdb::ClientCon
         // wrong, which is what makes this a wrong answer rather than an error.
         ERPL_TRACE_ERROR("DATASPHERE_CATALOG",
                          "Failed to load " + resource_type + " details for '" + resource_id +
-                             "': " + e.what());
+                             "': " + ReasonOf(e));
         throw;
     }
 }
@@ -1198,13 +1174,11 @@ static duckdb::unique_ptr<duckdb::FunctionData> DatasphereDescribeSpaceBind(duck
     names = {"name", "label"};
     
     // Get OAuth2 token using centralized function
-    OAuth2Config config = GetDatasphereOAuth2Config();
-    std::string access_token = GetOrRefreshDatasphereToken(context, config, secret_name);
+    DatasphereTenant config;
+    const auto auth_params = DatasphereLogin(context, config, secret_name);
     
     // Create HTTP client and OData client for space endpoint
-    auto http_client = std::make_shared<HttpClient>();
-    auto auth_params = std::make_shared<HttpAuthParams>();
-    auth_params->bearer_token = access_token;
+    auto http_client = std::make_shared<HttpSender>();
     
     // Construct space URL with filter - SAP Datasphere doesn't support individual resource access
     std::string space_url = DatasphereUrlBuilder::BuildSpaceFilteredUrl(config.tenant_name, config.data_center, space_id);
@@ -1262,13 +1236,11 @@ static duckdb::unique_ptr<duckdb::FunctionData> DatasphereDescribeAssetBind(duck
                 "has_analytical_access", "asset_type", "odata_metadata_etag"};
     
     // Get OAuth2 token using centralized function
-    OAuth2Config config = GetDatasphereOAuth2Config();
-    std::string access_token = GetOrRefreshDatasphereToken(context, config, secret_name);
+    DatasphereTenant config;
+    const auto auth_params = DatasphereLogin(context, config, secret_name);
     
     // Create HTTP client and OData client for asset endpoint
-    auto http_client = std::make_shared<HttpClient>();
-    auto auth_params = std::make_shared<HttpAuthParams>();
-    auth_params->bearer_token = access_token;
+    auto http_client = std::make_shared<HttpSender>();
     
     // Construct asset URL with filter - SAP Datasphere doesn't support individual resource access
     std::string asset_url = DatasphereUrlBuilder::BuildCatalogAssetFilteredUrl(config.tenant_name, config.data_center, space_id, asset_id);
@@ -1451,6 +1423,7 @@ duckdb::TableFunctionSet CreateDatasphereShowSpacesFunction() {
         },
         // bind
         [](duckdb::ClientContext &context, duckdb::TableFunctionBindInput &input, duckdb::vector<duckdb::LogicalType> &return_types, duckdb_compat::BindNames &names) -> duckdb::unique_ptr<duckdb::FunctionData> {
+            QueryScope query(context);
             PostHogTelemetry::Instance().RecordFunctionCall("datasphere_show_spaces");
             return_types = {duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR)};
             names = {"name"};
@@ -1461,15 +1434,13 @@ duckdb::TableFunctionSet CreateDatasphereShowSpacesFunction() {
             if (duckdb_compat::FindNamedParameter(input.named_parameters, "secret") != nullptr) {
                 secret_name = (*duckdb_compat::FindNamedParameter(input.named_parameters, "secret")).GetValue<std::string>();
             }
-            OAuth2Config cfg; // populated by helper
-            auto token = GetOrRefreshDatasphereToken(context, cfg, secret_name);
+            DatasphereTenant cfg; // populated by helper
+            const auto auth = DatasphereLogin(context, cfg, secret_name);
 
             // Build DWAAS spaces URL using centralized builder
             std::string url = DatasphereUrlBuilder::BuildDwaasCoreSpacesUrl(cfg.tenant_name, cfg.data_center);
 
-            auto http = std::make_shared<HttpClient>();
-            auto auth = std::make_shared<HttpAuthParams>();
-            auth->bearer_token = token;
+            auto http = std::make_shared<HttpSender>();
 
             // Raw GET
             HttpRequest req(HttpMethod::GET, HttpUrl(url));
@@ -1530,6 +1501,7 @@ duckdb::TableFunctionSet CreateDatasphereShowAssetsFunction() {
         },
         // bind
         [](duckdb::ClientContext &context, duckdb::TableFunctionBindInput &input, duckdb::vector<duckdb::LogicalType> &return_types, duckdb_compat::BindNames &names) -> duckdb::unique_ptr<duckdb::FunctionData> {
+            QueryScope query(context);
             PostHogTelemetry::Instance().RecordFunctionCall("datasphere_show_assets");
             return_types = {duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR), duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR), duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR)};
             names = {"name", "object_type", "technical_name"};
@@ -1540,13 +1512,11 @@ duckdb::TableFunctionSet CreateDatasphereShowAssetsFunction() {
             if (duckdb_compat::FindNamedParameter(input.named_parameters, "secret") != nullptr) {
                 secret_name = (*duckdb_compat::FindNamedParameter(input.named_parameters, "secret")).GetValue<std::string>();
             }
-            OAuth2Config cfg;
-            auto token = GetOrRefreshDatasphereToken(context, cfg, secret_name);
+            DatasphereTenant cfg;
+            const auto auth = DatasphereLogin(context, cfg, secret_name);
             
 
-            auto http = std::make_shared<HttpClient>();
-            auto auth = std::make_shared<HttpAuthParams>();
-            auth->bearer_token = token;
+            auto http = std::make_shared<HttpSender>();
 
             auto fetch_list = [&](const std::string &path, const std::string &type, std::vector<DatasphereSpaceObjectItem> &out) {
                 const int page_size = 100;
@@ -1700,6 +1670,7 @@ duckdb::TableFunctionSet CreateDatasphereShowAssetsFunction() {
         },
         // bind
         [](duckdb::ClientContext &context, duckdb::TableFunctionBindInput &input, duckdb::vector<duckdb::LogicalType> &return_types, duckdb_compat::BindNames &names) -> duckdb::unique_ptr<duckdb::FunctionData> {
+            QueryScope query(context);
             return_types = {duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR), duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR), duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR), duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR)};
             names = {"name", "object_type", "technical_name", "space_name"};
 
@@ -1707,12 +1678,10 @@ duckdb::TableFunctionSet CreateDatasphereShowAssetsFunction() {
             if (duckdb_compat::FindNamedParameter(input.named_parameters, "secret") != nullptr) {
                 secret_name = (*duckdb_compat::FindNamedParameter(input.named_parameters, "secret")).GetValue<std::string>();
             }
-            OAuth2Config cfg;
-            auto token = GetOrRefreshDatasphereToken(context, cfg, secret_name);
+            DatasphereTenant cfg;
+            const auto auth = DatasphereLogin(context, cfg, secret_name);
 
-            auto http = std::make_shared<HttpClient>();
-            auto auth = std::make_shared<HttpAuthParams>();
-            auth->bearer_token = token;
+            auto http = std::make_shared<HttpSender>();
 
             // First, get all accessible spaces
             std::vector<std::string> spaces;
@@ -1880,7 +1849,7 @@ duckdb::TableFunctionSet CreateDatasphereShowAssetsFunction() {
 duckdb::TableFunctionSet CreateDatasphereDescribeSpaceFunction() {
     duckdb::TableFunctionSet function_set("datasphere_describe_space");
     
-    duckdb::TableFunction describe_space({duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR)}, DATAZOO_GUARD(ERPL_ODATA_BANNER, DatasphereDescribeSpaceFunction), DATAZOO_GUARD(ERPL_ODATA_BANNER, DatasphereDescribeSpaceBind));
+    duckdb::TableFunction describe_space({duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR)}, ERPL_CALLBACK(DatasphereDescribeSpaceFunction), ERPL_CALLBACK(DatasphereDescribeSpaceBind));
     describe_space.init_global = ScanRowCursorState::Init;
     // Registering the parameter is what makes it usable: the binder rejects any named
     // parameter a function does not declare, so `secret := 'x'` failed with "Invalid named
@@ -1895,7 +1864,7 @@ duckdb::TableFunctionSet CreateDatasphereDescribeAssetFunction() {
     duckdb::TableFunctionSet function_set("datasphere_describe_asset");
     
     duckdb::TableFunction describe_asset({duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR), duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR)}, 
-                                        DATAZOO_GUARD(ERPL_ODATA_BANNER, DatasphereDescribeAssetFunction), DATAZOO_GUARD(ERPL_ODATA_BANNER, DatasphereDescribeAssetBind));
+                                        ERPL_CALLBACK(DatasphereDescribeAssetFunction), ERPL_CALLBACK(DatasphereDescribeAssetBind));
     describe_asset.init_global = ScanRowCursorState::Init;
     // Registering the parameter is what makes it usable: the binder rejects any named
     // parameter a function does not declare, so `secret := 'x'` failed with "Invalid named

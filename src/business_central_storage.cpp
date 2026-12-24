@@ -1,4 +1,5 @@
 #include "business_central_storage.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "business_central_catalog.hpp"
@@ -147,7 +148,7 @@ static duckdb::unique_ptr<duckdb::TransactionManager> BcCreateTransactionManager
 // -----------------------------------------------------------------------
 
 BcStorageExtension::BcStorageExtension() {
-    attach = BcAttach;
+    attach = InQuery<&BcAttach>;
     create_transaction_manager = BcCreateTransactionManager;
 }
 

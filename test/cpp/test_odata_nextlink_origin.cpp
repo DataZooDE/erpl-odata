@@ -247,6 +247,60 @@ TEST_CASE("a caller's percent-encoded query value survives into every request",
     }
 }
 
+// $filter and a filter within $expand were encoded where the query is read and once more on the way out ("%2520"), so every service
+// refused a filter that the user wrote into the address, as soon as DuckDB needed only some of the columns.
+TEST_CASE("a filter in the caller's URL is encoded once", "[odata_origin]") {
+    const std::string option = GENERATE("$filter=Name eq ''Air & Sea''", "$filter=Name%20eq%20%27Air%20%26%20Sea%27",
+                                        "$expand=Flights($filter=Name eq ''Air'')");
+    ODataTestServer server;
+    const std::string context = server.Url("/svc/$metadata") + "#Airlines";
+    server.ServeMetadataFixture("/svc/$metadata", "edm_trippin.xml");
+    server.OnPath("/svc/Airlines", CannedResponse::Json(MakeV4Page(context, {AIRLINE_AA})));
+
+    TestDatabase database;
+    duckdb::Connection &con = database.Con();
+    REQUIRE_FALSE(con.Query(ErplOdataLoadSql())->HasError());
+
+    // only an encoded '&' stays part of the value
+    const std::string text = option.find("Air & Sea") == std::string::npos ? option : "$filter=Name eq ''Air %26 Sea''";
+    auto result = con.Query("SELECT COUNT(*) FROM odata_read('" + server.Url("/svc/Airlines") + "?" + text + "') WHERE AirlineCode <> 'x'");
+    INFO("error was: " << (result->HasError() ? result->GetError() : std::string("<none>")));
+    REQUIRE_FALSE(result->HasError());
+    const auto requests = server.RequestsFor("/svc/Airlines");
+    REQUIRE_FALSE(requests.empty());
+    for (const auto &request : requests) {
+        INFO("target: " << request.target);
+        REQUIRE(request.target.find("Name%20eq%20%27Air") != std::string::npos);
+        REQUIRE(request.target.find("%25") == std::string::npos);
+    }
+}
+
+// DuckDB leaves a pushed filter to the service. One that gives way to the filter in the address is lost, and the rows are wrong.
+TEST_CASE("a filter in the caller's URL and one in SQL both reach the service", "[odata_origin]") {
+    ODataTestServer server;
+    const std::string context = server.Url("/svc/$metadata") + "#Airlines";
+    server.ServeMetadataFixture("/svc/$metadata", "edm_trippin.xml");
+    server.OnPath("/svc/Airlines", CannedResponse::Json(MakeV4Page(context, {AIRLINE_AA})));
+
+    TestDatabase database;
+    duckdb::Connection &con = database.Con();
+    REQUIRE_FALSE(con.Query(ErplOdataLoadSql())->HasError());
+    for (const std::string code : {"AA", "FM"}) {
+        auto prepared = con.Prepare("SELECT AirlineCode FROM odata_read('" + server.Url("/svc/Airlines") +
+                                    "?$filter=Name eq ''A'' or Name eq ''B''') WHERE AirlineCode = '" + code + "'");
+        REQUIRE_FALSE(prepared->HasError());
+        for (int run = 0; run < 2; run++) { // the second one starts with the caller's address again
+            const auto before = server.RequestsFor("/svc/Airlines").size();
+            REQUIRE_FALSE(prepared->Execute()->HasError());
+            const auto requests = server.RequestsFor("/svc/Airlines");
+            REQUIRE(requests.size() > before);
+            INFO("target: " << requests.back().target);
+            REQUIRE(requests.back().target.find("$filter=%28Name%20eq%20%27A%27%20or%20Name%20eq%20%27B%27%29%20and%20%28AirlineCode%20eq%20%27" +
+                                                code + "%27%29&") != std::string::npos);
+        }
+    }
+}
+
 // ODataClientFactory::ProbeUrl builds its own request and never enters DoHttpGet, which is
 // why the claim that DoHttpGet was "the single point every OData request passes through"
 // was false. It now carries its own check.

@@ -1,4 +1,5 @@
 #include "sac_read_functions.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "odata_url_helpers.hpp"
 #include "duckdb_argument_helper.hpp"
@@ -73,9 +74,9 @@ duckdb::TableFunctionSet CreateSacReadPlanningDataFunction() {
 
     duckdb::TableFunction function(
         {duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR)},  // model_id
-        DATAZOO_GUARD(ERPL_ODATA_BANNER, ODataReadScan),
-        SacReadPlanningDataBind,
-        ODataReadTableInitGlobalState
+        ERPL_CALLBACK(ODataReadScan),
+        InQuery<&SacReadPlanningDataBind>,
+        InQuery<&ODataReadTableInitGlobalState>
     );
 
     // Add named parameters
@@ -185,9 +186,9 @@ duckdb::TableFunctionSet CreateSacReadAnalyticalFunction() {
 
     duckdb::TableFunction function(
         {duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR)},  // model_id
-        DATAZOO_GUARD(ERPL_ODATA_BANNER, ODataReadScan),
-        SacReadAnalyticalBind,
-        ODataReadTableInitGlobalState
+        ERPL_CALLBACK(ODataReadScan),
+        InQuery<&SacReadAnalyticalBind>,
+        InQuery<&ODataReadTableInitGlobalState>
     );
 
     duckdb_compat::AddNamedParameter(function, "secret", duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR));
@@ -253,9 +254,9 @@ duckdb::TableFunctionSet CreateSacReadStoryDataFunction() {
 
     duckdb::TableFunction function(
         {duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR)},  // story_id
-        DATAZOO_GUARD(ERPL_ODATA_BANNER, ODataReadScan),
-        SacReadStoryDataBind,
-        ODataReadTableInitGlobalState
+        ERPL_CALLBACK(ODataReadScan),
+        InQuery<&SacReadStoryDataBind>,
+        InQuery<&ODataReadTableInitGlobalState>
     );
 
     duckdb_compat::AddNamedParameter(function, "secret", duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR));

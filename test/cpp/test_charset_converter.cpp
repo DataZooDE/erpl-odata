@@ -2,9 +2,9 @@
 #include "test_helpers.hpp"
 #include "duckdb.hpp"
 
-#include "datazoo/oauth2/charset_converter.hpp"
+#include "charset_converter.hpp"
 
-using namespace erpl_web;
+using namespace erpl_odata;
 
 TEST_CASE("CharsetConverter Tests", "[charset_converter]")
 {

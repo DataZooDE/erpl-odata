@@ -457,3 +457,73 @@ TEST_CASE("the share server's partitionValues reach the parsed file reference",
     REQUIRE(partitions.at("dt") == "2024-03-01");
     REQUIRE(partitions.at("region") == "eu");
 }
+
+// The protocol calls them "items" and gives them in pages; "shares", "schemas" and "tables" are from an old draft.
+TEST_CASE("the lists of a Delta Sharing server are read as the protocol has them", "[delta_share][protocol]") {
+    ODataTestServer server;
+    server.OnMatch([](const erpl_web::test_support::RecordedRequest &r) { return r.DecodedQueryParam("pageToken") == "a/b="; },
+                   CannedResponse::Json(R"({"items":[{"name":"last"}],"nextPageToken":""})"));
+    const auto two = CannedResponse::Json(R"({"items":[{"name":"one"},{"name":"two"}],"nextPageToken":"a/b="})");
+    TestDatabase database;
+    auto &con = database.Con();
+    REQUIRE_FALSE(con.Query(ErplOdataLoadSql())->HasError());
+    ProfileFile profile(server.BaseUrl());
+    std::string sql;
+    SECTION("shares") {
+        server.OnPath("/shares", two);
+        sql = "delta_share_show_shares('" + profile.Path() + "')";
+    }
+    SECTION("schemas") {
+        server.OnPath("/shares/s/schemas", two);
+        sql = "delta_share_show_schemas('" + profile.Path() + "', 's')";
+    }
+    SECTION("tables") {
+        server.OnPath("/shares/s/schemas/d/tables", two);
+        sql = "delta_share_show_tables('" + profile.Path() + "', 's', 'd')";
+    }
+    SECTION("none") {
+        server.OnPath("/shares", CannedResponse::Json("{}"));
+        auto result = con.Query("SELECT COUNT(*) FROM delta_share_show_shares('" + profile.Path() + "')");
+        INFO((result->HasError() ? result->GetError() : std::string()));
+        REQUIRE_FALSE(result->HasError());
+        CHECK(ScalarOf(result) == 0);
+        return;
+    }
+    auto result = con.Query("SELECT COUNT(*) FROM " + sql);
+    INFO((result->HasError() ? result->GetError() : std::string()));
+    REQUIRE_FALSE(result->HasError());
+    CHECK(ScalarOf(result) == 3);
+}
+
+TEST_CASE("an answer that is not the protocol's is an error, not an empty share", "[delta_share][protocol]") {
+    ODataTestServer server;
+    TestDatabase database;
+    auto &con = database.Con();
+    REQUIRE_FALSE(con.Query(ErplOdataLoadSql())->HasError());
+    ProfileFile profile(server.BaseUrl());
+    const std::string bad = GENERATE("<html>please log in</html>", R"({"items":[{"na)", "", "[]");
+    INFO("answer: " << bad);
+    const auto error = [&](const std::string &call) {
+        auto result = con.Query("SELECT * FROM " + call);
+        return result->HasError() ? result->GetError() : "no error";
+    };
+    const std::string expected = "The Delta Sharing server did not answer with ";
+    server.OnPath("/shares", CannedResponse::Json(bad));
+    server.OnPath("/shares/s/schemas", CannedResponse::Json(bad));
+    server.OnPath("/shares/s/schemas/d/tables", CannedResponse::Json(bad));
+    CHECK_THAT(error("delta_share_show_shares('" + profile.Path() + "')"), Catch::Contains(expected + "a list of shares"));
+    CHECK_THAT(error("delta_share_show_schemas('" + profile.Path() + "', 's')"), Catch::Contains(expected + "a list of schemas"));
+    CHECK_THAT(error("delta_share_show_tables('" + profile.Path() + "', 's', 'd')"), Catch::Contains(expected + "a list of tables"));
+
+    const std::string scan = "delta_share_scan('" + profile.Path() + "', 's', 'sc', 't')";
+    const std::string table = "/shares/s/schemas/sc/tables/t";
+    SECTION("for the columns of a table") {
+        server.OnPath(table + "/metadata", CannedResponse::Json(bad));
+        CHECK_THAT(error(scan), Catch::Contains(expected + "the metadata of the table"));
+    }
+    SECTION("for its files") {
+        server.OnPath(table + "/metadata", CannedResponse::Json(SCHEMA_LINE));
+        server.OnPath(table + "/query", CannedResponse::Json(bad.empty() || bad == "[]" ? bad : std::string(SCHEMA_LINE) + "\n" + bad));
+        CHECK_THAT(error(scan), Catch::Contains(expected + "the files of the table"));
+    }
+}

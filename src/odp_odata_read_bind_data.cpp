@@ -445,8 +445,8 @@ bool OdpODataReadBindData::HandleInitialLoad() {
 
     } catch (const std::exception& e) {
         ERPL_TRACE_ERROR("ODP_BIND_DATA", "Initial load failed: " + std::string(e.what()));
-        last_fetch_error_ = e.what();
-        state_manager_->TransitionToError("Initial load failed: " + std::string(e.what()));
+        last_fetch_error_ = ReasonOf(e);
+        state_manager_->TransitionToError("Initial load failed: " + ReasonOf(e));
         return false;
     }
 }
@@ -517,8 +517,8 @@ bool OdpODataReadBindData::HandleDeltaFetch() {
             state_manager_->TransitionToInitialLoad();
             return HandleInitialLoad();
         }
-        last_fetch_error_ = e.what();
-        state_manager_->TransitionToError("Delta fetch failed: " + std::string(e.what()));
+        last_fetch_error_ = ReasonOf(e);
+        state_manager_->TransitionToError("Delta fetch failed: " + ReasonOf(e));
         return false;
     }
 }

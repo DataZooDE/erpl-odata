@@ -1,7 +1,7 @@
 #include "catch.hpp"
 #include "test_extension_load_sql.hpp"
 
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_types.hpp"
 #include "odata_test_server.hpp"
 #include "duckdb.hpp"
 

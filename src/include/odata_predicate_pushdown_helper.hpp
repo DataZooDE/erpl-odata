@@ -10,7 +10,7 @@
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
 
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_types.hpp"
 #include "odata_edm.hpp"
 #include <string>
 #include <vector>

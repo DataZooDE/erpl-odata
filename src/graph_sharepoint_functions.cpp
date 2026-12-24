@@ -1,4 +1,5 @@
 #include "graph_sharepoint_functions.hpp"
+#include "http_send.hpp"
 #include "duckdb_compat.hpp"
 #include "graph_client.hpp"
 #include "graph_sharepoint_client.hpp"
@@ -751,7 +752,7 @@ void GraphSharePointFunctions::Register(ExtensionLoader &loader) {
     ERPL_TRACE_INFO("GRAPH_SHAREPOINT", "Registering Microsoft Graph SharePoint functions");
 
     {
-        TableFunction show_sites("graph_show_sites", {}, DATAZOO_GUARD(ERPL_ODATA_BANNER, ShowSitesScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, ShowSitesBind));
+        TableFunction show_sites("graph_show_sites", {}, ERPL_CALLBACK(ShowSitesScan), ERPL_CALLBACK(ShowSitesBind));
         duckdb_compat::SetVarArgs(show_sites, LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(show_sites, "secret", LogicalType::VARCHAR);
         show_sites.init_global = GraphJsonArrayScanState::Init;
@@ -773,7 +774,7 @@ void GraphSharePointFunctions::Register(ExtensionLoader &loader) {
         loader.RegisterFunction(std::move(info));
     }
     {
-        TableFunction show_drives("graph_show_drives", {}, DATAZOO_GUARD(ERPL_ODATA_BANNER, ShowDrivesScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, ShowDrivesBind));
+        TableFunction show_drives("graph_show_drives", {}, ERPL_CALLBACK(ShowDrivesScan), ERPL_CALLBACK(ShowDrivesBind));
         duckdb_compat::SetVarArgs(show_drives, LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(show_drives, "secret", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(show_drives, "site", LogicalType::VARCHAR);
@@ -796,7 +797,7 @@ void GraphSharePointFunctions::Register(ExtensionLoader &loader) {
         loader.RegisterFunction(std::move(info));
     }
     {
-        TableFunction show_lists("graph_show_lists", {}, DATAZOO_GUARD(ERPL_ODATA_BANNER, ShowListsScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, ShowListsBind));
+        TableFunction show_lists("graph_show_lists", {}, ERPL_CALLBACK(ShowListsScan), ERPL_CALLBACK(ShowListsBind));
         duckdb_compat::SetVarArgs(show_lists, LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(show_lists, "secret", LogicalType::VARCHAR);
         duckdb_compat::AddNamedParameter(show_lists, "site", LogicalType::VARCHAR);
@@ -823,7 +824,7 @@ void GraphSharePointFunctions::Register(ExtensionLoader &loader) {
     {
         TableFunction describe_list("graph_describe_list",
                                     {LogicalType::VARCHAR, LogicalType::VARCHAR},
-                                    DATAZOO_GUARD(ERPL_ODATA_BANNER, DescribeListScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, DescribeListBind));
+                                    ERPL_CALLBACK(DescribeListScan), ERPL_CALLBACK(DescribeListBind));
         duckdb_compat::AddNamedParameter(describe_list, "secret", LogicalType::VARCHAR);
         describe_list.init_global = GraphJsonArrayScanState::Init;
         CreateTableFunctionInfo info(describe_list);
@@ -847,7 +848,7 @@ void GraphSharePointFunctions::Register(ExtensionLoader &loader) {
     {
         TableFunction list_items("graph_sharepoint_list_read",
                                  {LogicalType::VARCHAR, LogicalType::VARCHAR},
-                                 DATAZOO_GUARD(ERPL_ODATA_BANNER, ListItemsScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, ListItemsBind));
+                                 ERPL_CALLBACK(ListItemsScan), ERPL_CALLBACK(ListItemsBind));
         duckdb_compat::AddNamedParameter(list_items, "secret", LogicalType::VARCHAR);
         list_items.init_global = GraphJsonArrayScanState::Init;
         CreateTableFunctionInfo info(list_items);
@@ -871,7 +872,7 @@ void GraphSharePointFunctions::Register(ExtensionLoader &loader) {
     {
         TableFunction create_item("graph_sharepoint_create_item",
                                   {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR},
-                                  DATAZOO_GUARD(ERPL_ODATA_BANNER, CreateItemScan), DATAZOO_GUARD(ERPL_ODATA_BANNER, CreateItemBind));
+                                  ERPL_CALLBACK(CreateItemScan), ERPL_CALLBACK(CreateItemBind));
         duckdb_compat::AddNamedParameter(create_item, "secret", LogicalType::VARCHAR);
         create_item.init_global = ScanRowCursorState::Init;
         CreateTableFunctionInfo info(create_item);
@@ -897,7 +898,7 @@ void GraphSharePointFunctions::Register(ExtensionLoader &loader) {
         // Overload without secret (uses ambient Graph auth)
         ScalarFunction update_no_secret(
             {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR},
-            LogicalType::BOOLEAN, UpdateItemExecute);
+            LogicalType::BOOLEAN, InQuery<&UpdateItemExecute>);
         duckdb_compat::SetStability(update_no_secret, FunctionStability::VOLATILE);
         duckdb_compat::SetFallible(update_no_secret);
         update_set.AddFunction(update_no_secret);
@@ -905,7 +906,7 @@ void GraphSharePointFunctions::Register(ExtensionLoader &loader) {
         ScalarFunction update_with_secret(
             {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR,
              LogicalType::VARCHAR},
-            LogicalType::BOOLEAN, UpdateItemExecute);
+            LogicalType::BOOLEAN, InQuery<&UpdateItemExecute>);
         duckdb_compat::SetStability(update_with_secret, FunctionStability::VOLATILE);
         duckdb_compat::SetFallible(update_with_secret);
         update_set.AddFunction(update_with_secret);
@@ -938,14 +939,14 @@ void GraphSharePointFunctions::Register(ExtensionLoader &loader) {
         // Overload without secret
         ScalarFunction delete_no_secret(
             {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR},
-            LogicalType::BOOLEAN, DeleteItemExecute);
+            LogicalType::BOOLEAN, InQuery<&DeleteItemExecute>);
         duckdb_compat::SetStability(delete_no_secret, FunctionStability::VOLATILE);
         duckdb_compat::SetFallible(delete_no_secret);
         delete_set.AddFunction(delete_no_secret);
         // Overload with explicit secret name
         ScalarFunction delete_with_secret(
             {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR},
-            LogicalType::BOOLEAN, DeleteItemExecute);
+            LogicalType::BOOLEAN, InQuery<&DeleteItemExecute>);
         duckdb_compat::SetStability(delete_with_secret, FunctionStability::VOLATILE);
         duckdb_compat::SetFallible(delete_with_secret);
         delete_set.AddFunction(delete_with_secret);

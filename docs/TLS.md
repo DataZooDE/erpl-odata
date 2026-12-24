@@ -72,20 +72,33 @@ Setting it back to `''` restores verification immediately.
 
 ## Where the trust store comes from
 
-- **Windows** — the system certificate store, loaded by the HTTP client itself.
-- **macOS** — the keychain if the client was built with keychain support, else
-  `/etc/ssl/cert.pem`.
-- **Linux and everything else** — the extension probes `$SSL_CERT_FILE` and then
-  the usual distribution locations
-  (`/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`,
-  `/etc/ssl/ca-bundle.pem`, `/etc/pki/tls/cacert.pem`, `/etc/ssl/cert.pem`) and
-  uses the first that exists.
+The first of these that is there:
 
-  The probe exists because ERPL-OData statically links a vcpkg-built OpenSSL whose
-  compiled-in `OPENSSLDIR` usually does not exist on the machine running the
-  extension; without the probe `SSL_CTX_set_default_verify_paths()` yields an
-  empty trust store and *every* handshake fails. If your distribution keeps its
-  bundle somewhere unusual, set `SSL_CERT_FILE` or `erpl_ca_cert_file`.
+1. `erpl_ca_cert_file`.
+2. The file named by the environment variable `SSL_CERT_FILE` (not on Windows).
+3. The system's store. On Linux that is the first of the usual files that exists
+   (`/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/ca-bundle.pem`,
+   `/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem`, `/etc/ssl/cert.pem`). If your distribution keeps its bundle somewhere else,
+   set one of the two above.
+
+A change of the system's store is noticed within five minutes.
+
+---
+
+## Switching off all requests
+
+`SET enable_external_access = false`, DuckDB's own setting, refuses **every** request of this extension: data, metadata, tokens
+and browser logins, also with a token that is already there. There is no exception setting.
+
+```
+IO Error: my-tenant.eu10.hcs.cloud.sap cannot be reached: enable_external_access is false in this session
+```
+
+DuckDB does not allow switching it on again while the database is open.
+
+## Proxies
+
+Requests go straight to the server. Neither `HTTP_PROXY` and its relatives nor DuckDB's `http_proxy` setting has an effect.
 
 ---
 

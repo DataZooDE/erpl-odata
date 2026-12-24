@@ -1,7 +1,7 @@
 #include "datasphere_client.hpp"
 #include "odata_url_helpers.hpp"
 #include "odata_client.hpp"
-#include "datazoo/oauth2/http_client.hpp"
+#include "http_send.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/types/value.hpp"
 #include <sstream>
@@ -17,7 +17,7 @@ std::shared_ptr<ODataEntitySetClient> DatasphereClientFactory::CreateRelationalC
     std::shared_ptr<HttpAuthParams> auth_params)
 {
     auto url = DatasphereUrlBuilder::BuildRelationalUrl(tenant, data_center, space_id, asset_id);
-    auto http_client = std::make_shared<HttpClient>();
+    auto http_client = std::make_shared<HttpSender>();
     auto odata_client = std::make_shared<ODataEntitySetClient>(http_client, url, auth_params);
     
     // Set OData version to v4 (Datasphere uses OData v4)
@@ -34,7 +34,7 @@ std::shared_ptr<ODataEntitySetClient> DatasphereClientFactory::CreateAnalyticalC
     std::shared_ptr<HttpAuthParams> auth_params)
 {
     auto url = DatasphereUrlBuilder::BuildAnalyticalUrl(tenant, data_center, space_id, asset_id);
-    auto http_client = std::make_shared<HttpClient>();
+    auto http_client = std::make_shared<HttpSender>();
     auto odata_client = std::make_shared<ODataEntitySetClient>(http_client, url, auth_params);
     
     // Set OData version to v4 (Datasphere uses OData v4)
@@ -49,7 +49,7 @@ std::shared_ptr<ODataServiceClient> DatasphereClientFactory::CreateCatalogClient
     std::shared_ptr<HttpAuthParams> auth_params)
 {
     auto url = DatasphereUrlBuilder::BuildCatalogUrl(tenant, data_center);
-    auto http_client = std::make_shared<HttpClient>();
+    auto http_client = std::make_shared<HttpSender>();
     auto odata_client = std::make_shared<ODataServiceClient>(http_client, url, auth_params);
     
     // Set OData version to v4 (Datasphere uses OData v4)
