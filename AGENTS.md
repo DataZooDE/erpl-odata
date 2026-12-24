@@ -101,7 +101,7 @@ make test_debug
 ./build/debug/extension/erpl_odata/test/cpp/erpl_odata_tests TEST_NAME
 
 # SAP-specific tests (requires SAP environment)
-make test_debug_sap
+make test_debug_sap   # needs ERPL_SAP_PASSWORD, the password of DEVELOPER
 ```
 
 ### Direct SQL Execution

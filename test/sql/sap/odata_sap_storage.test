@@ -66,9 +66,12 @@ true
 
 # Date literals are emitted bare for v4. SAP rejects a quoted date, so this is
 # the case the review could not verify without a real Gateway.
+# The demo data are generated when the system is installed, so no year is certain to have rows: the two sides of a date must
+# add up to all rows.
 query I
-SELECT COUNT(*) > 0 FROM odata_read('${ERPL_SAP_BASE_URL}/sap/opu/odata4/dmo/ui_travel_d_d_o4/srvd/dmo/ui_travel_d_d/0001/Travel')
-WHERE BeginDate >= DATE '2026-01-01' AND BeginDate < DATE '2027-01-01';
+SELECT (SELECT COUNT(*) FROM odata_read('${ERPL_SAP_BASE_URL}/sap/opu/odata4/dmo/ui_travel_d_d_o4/srvd/dmo/ui_travel_d_d/0001/Travel') WHERE BeginDate >= DATE '2025-01-01')
+     + (SELECT COUNT(*) FROM odata_read('${ERPL_SAP_BASE_URL}/sap/opu/odata4/dmo/ui_travel_d_d_o4/srvd/dmo/ui_travel_d_d/0001/Travel') WHERE BeginDate < DATE '2025-01-01')
+     = (SELECT COUNT(*) FROM odata_read('${ERPL_SAP_BASE_URL}/sap/opu/odata4/dmo/ui_travel_d_d_o4/srvd/dmo/ui_travel_d_d/0001/Travel'));
 ----
 true
 

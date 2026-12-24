@@ -90,7 +90,7 @@ make release    # Full reconfigure + release build
   answers, redirects, error texts, broken connections. Runs the release CLI with the loadable extension
   against servers on the loopback interface; needs `make release`, python3 and the `openssl` command.
   Not run by CI. The bare SQL runner cannot do this: it reports an HTTP error as a skipped test.
-- `make test_debug_sap` - Run SAP-specific tests against the local A4H sandbox. The ODP
+- `make test_debug_sap` - Run SAP-specific tests against the local A4H sandbox; `ERPL_SAP_PASSWORD` (user DEVELOPER) must be set. The ODP
   cases need a **provisioned ODP service**, which a stock system does not have, so they
   are gated on `ERPL_SAP_ODP_SERVICE` / `ERPL_SAP_ODP_ENTITY_SET` and skip with a stated
   reason when those are unset:

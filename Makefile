@@ -83,7 +83,8 @@ ERPL_SAP_ODP_UNSET := $(foreach v,ERPL_SAP_ODP_SERVICE ERPL_SAP_ODP_ENTITY_SET E
 # Edm.Time (#287): a V2 entity set with an Edm.Time property; a stock system has none, so it is opt-in too.
 #   ERPL_SAP_EDM_TIME_PATH   - e.g. /sap/opu/odata/sap/ZAPI_OUTBOUND_DELIVERY_SRV/A_OutbDeliveryHeader (erpl-sap-demo)
 #   ERPL_SAP_EDM_TIME_COLUMN - e.g. CreationTime
-# ERPL_SAP_PASSWORD from the environment overrides the A4H default (expanded by the shell, so make does not echo it).
+# ERPL_SAP_PASSWORD (the password of DEVELOPER) must be in the environment. One logon is tried first: SAP locks a user after a few
+# wrong passwords, and every test file would send one.
 ERPL_SAP_EDM_TIME_ENV := $(if $(ERPL_SAP_EDM_TIME_PATH),ERPL_SAP_EDM_TIME_PATH='$(ERPL_SAP_EDM_TIME_PATH)') \
                          $(if $(ERPL_SAP_EDM_TIME_COLUMN),ERPL_SAP_EDM_TIME_COLUMN='$(ERPL_SAP_EDM_TIME_COLUMN)')
 ERPL_SAP_ODP_ENV := $(if $(ERPL_SAP_ODP_SERVICE),ERPL_SAP_ODP_SERVICE='$(ERPL_SAP_ODP_SERVICE)') \
@@ -92,7 +93,10 @@ ERPL_SAP_ODP_ENV := $(if $(ERPL_SAP_ODP_SERVICE),ERPL_SAP_ODP_SERVICE='$(ERPL_SA
                     $(if $(ERPL_SAP_ODP_DELTA_ENTITY_SET),ERPL_SAP_ODP_DELTA_ENTITY_SET='$(ERPL_SAP_ODP_DELTA_ENTITY_SET)')
 
 test_debug_sap: unittest
-	env $(ERPL_SAP_ODP_UNSET) ERPL_SAP_BASE_URL='http://localhost:50000' ERPL_SAP_PASSWORD="$${ERPL_SAP_PASSWORD:-ABAPtr2023#00}" \
+	@test -n "$$ERPL_SAP_PASSWORD" || { echo "Set ERPL_SAP_PASSWORD to the password of DEVELOPER." >&2; exit 1; }
+	@printf 'user = "DEVELOPER:%s"\n' "$$ERPL_SAP_PASSWORD" | curl -sSf -m 30 -o /dev/null -K - 'http://localhost:50000/sap/opu/odata/iwfnd/catalogservice;v=2/' \
+		|| { echo "The one trial logon failed; no test was started." >&2; exit 1; }
+	env $(ERPL_SAP_ODP_UNSET) ERPL_SAP_BASE_URL='http://localhost:50000' \
 		$(ERPL_SAP_ODP_ENV) $(ERPL_SAP_EDM_TIME_ENV) $(LIVE_SQL) test/sql/sap/*.test
 
 # Run Microsoft 365 / Graph API integration tests against a real tenant.
