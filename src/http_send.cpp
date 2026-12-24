@@ -1,4 +1,5 @@
 #include "http_wire.hpp"
+#include "sap_sessions.hpp"
 
 #include "erpl_odata_banner.hpp"
 #include "odata_url_helpers.hpp"
@@ -55,7 +56,7 @@ TlsSettings &Tls()
     return settings;
 }
 
-// What the requests of this process share: transports with their open connections, and the governors.
+// What the requests of this process share: transports with their open connections, the governors, and the sessions in SAP systems.
 class Wire
 {
 public:
@@ -75,6 +76,7 @@ public:
     }
 
     http::Governors governors {REQUESTS_AT_A_TIME};
+    SapSessions sap_sessions;
 
     // A pool of its own for each: a connection keeps the time-outs it was opened with.
     void TransportOf(const http::TransportConfig &config, Way &way)
@@ -670,7 +672,10 @@ std::unique_ptr<HttpResponse> HttpSender::SendRequest(HttpRequest &request) cons
             TraceRequest(request, path_and_query, http_params.url_encode);
             std::string authorization;
             auto message = ToWire(request, url, authorization);
-            auto way = OpenWay(url.origin, LoginOf(request), http_params, asked);
+            const auto login_id = LoginOf(request);
+            auto way = OpenWay(url.origin, login_id, http_params, asked);
+            const auto session = SapSessions::KeyOf(message, login_id);
+            Wire::Get().sap_sessions.AddTo(message, session);
             if (http_params.deadline > 0) {
                 way.canceller.deadline = started + Milliseconds(http_params.deadline);
             }
@@ -678,6 +683,9 @@ std::unique_ptr<HttpResponse> HttpSender::SendRequest(HttpRequest &request) cons
             renewable = request.tokens && authorization == RequestLogin::BEARER + request.tokens->First();
             RequestLogin login(url.origin, authorization, renewable ? request.tokens : nullptr);
             outcome = http::Exchange(way.Parts(), std::move(message), way.canceller, way.policy, authorization.empty() ? nullptr : &login).Run();
+            if (outcome.attempt.Answered()) {
+                Wire::Get().sap_sessions.Learn(outcome.attempt.response, session);
+            }
         } catch (const std::invalid_argument &e) {
             throw duckdb::InvalidInputException("%s cannot be sent: %s", "HTTP " + request.method.ToString() + " to '" +
                                                                              erpl_web::SummariseUrlForMessage(url_text) + "'",
