@@ -1185,7 +1185,7 @@ SET erpl_telemetry_enabled = FALSE;
 SET erpl_telemetry_key = 'your-posthog-key';
 ```
 
-Data collected: extension/DuckDB version, OS/arch, anonymized function usage. No sensitive content is collected.
+Data collected: extension/DuckDB version, OS/arch, anonymized function usage. No sensitive content is collected. Nothing is sent while `enable_external_access` is `false`.
 
 ---
 
