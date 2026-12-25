@@ -10,13 +10,13 @@ description: >
   unpacking JSON responses. Use when the user wants to explore or extract an
   OData service that is not SAP-specific, call a REST endpoint, page through
   an API, or turn a JSON response into a table.
-version: 2026.10.24
+version: 2026.12.25
 user-invocable: false
 ---
 
 # ERPL-OData — OData v2/v4 and REST APIs
 
-**Extension:** `erpl_odata` v2026.11.25 | **DuckDB:** v2.0.1 / v1.5.6
+**Extension:** `erpl_odata` v2026.12.25 | **DuckDB:** v2.0.1 / v1.5.6
 
 For SAP Gateway specifics (service catalog, `/sap/opu/odata`, ICF activation) see
 `erpl-odata-sap-gateway`. For credentials see `erpl-odata-setup`.

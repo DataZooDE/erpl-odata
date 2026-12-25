@@ -10,13 +10,13 @@ description: >
   profile files) into DuckDB with erpl_odata. Use when the user wants ERP
   data from Business Central, CRM records from Dataverse, or a table shared
   over the Delta Sharing protocol.
-version: 2026.10.24
+version: 2026.12.25
 user-invocable: false
 ---
 
 # ERPL-OData — Dynamics 365 (Business Central, Dataverse) and Delta Sharing
 
-**Extension:** `erpl_odata` v2026.11.25 | **DuckDB:** v2.0.1 / v1.5.6
+**Extension:** `erpl_odata` v2026.12.25 | **DuckDB:** v2.0.1 / v1.5.6
 
 ## Critical gotchas
 

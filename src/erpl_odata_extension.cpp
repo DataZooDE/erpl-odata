@@ -91,7 +91,7 @@
 // Deliberately outside namespace duckdb: the banner library is DuckDB-agnostic
 // and the guard macro refers to this object from every guarded source file.
 const datazoo::BannerInfo ERPL_ODATA_BANNER {
-    "erpl_odata", "2026.07.24", "https://github.com/DataZooDE/erpl-odata"};
+    "erpl_odata", "2026.12.25", "https://github.com/DataZooDE/erpl-odata"};
 
 namespace duckdb {
 
@@ -1076,9 +1076,9 @@ static void LoadInternal(ExtensionLoader &loader) {
     // Before any event: none is sent while enable_external_access is false.
     FollowExternalAccess(loader.GetDatabaseInstance());
     PostHogTelemetry::Instance().SetAPIKey("phc_t3wwRLtpyEmLHYaZCSszG0MqVr74J6wnCrj9D41zk2t");
-    PostHogTelemetry::Instance().SetProduct("erpl_odata", "2026.06.17", "oss");
+    PostHogTelemetry::Instance().SetProduct("erpl_odata", "2026.12.25", "oss");
     PostHogTelemetry::Instance().AssociateGroup("deployment", PostHogTelemetry::GetDistinctId());
-    PostHogTelemetry::Instance().CaptureExtensionLoad("erpl_odata", "2026.06.17");
+    PostHogTelemetry::Instance().CaptureExtensionLoad("erpl_odata", "2026.12.25");
 
     RegisterConfiguration(instance);
     RegisterWebFunctions(loader);

@@ -15,13 +15,13 @@ description: >
   wants to schedule or productionise an extraction, debug a failing job, or
   build an end-to-end pipeline from SAP or Microsoft data to an API,
   forecast or dashboard.
-version: 2026.10.24
+version: 2026.12.25
 user-invocable: false
 ---
 
 # ERPL-OData — Production Pipelines and Operations
 
-**Extension:** `erpl_odata` v2026.11.25 | **DuckDB:** v2.0.1 / v1.5.6
+**Extension:** `erpl_odata` v2026.12.25 | **DuckDB:** v2.0.1 / v1.5.6
 
 The error-to-fix playbook is in `references/troubleshooting.md`. Read it first when a
 job fails.

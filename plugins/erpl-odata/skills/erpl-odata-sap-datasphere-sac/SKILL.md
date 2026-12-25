@@ -13,13 +13,13 @@ description: >
   Also covers what is not implemented yet (SAC discovery functions, ATTACH
   TYPE sac). Use when the user wants data from a Datasphere space or an SAC
   model, or asks how to log in to Datasphere from DuckDB.
-version: 2026.10.24
+version: 2026.12.25
 user-invocable: false
 ---
 
 # ERPL-OData — SAP Datasphere and SAP Analytics Cloud
 
-**Extension:** `erpl_odata` v2026.11.25 | **DuckDB:** v2.0.1 / v1.5.6
+**Extension:** `erpl_odata` v2026.12.25 | **DuckDB:** v2.0.1 / v1.5.6
 
 ## Critical gotchas
 

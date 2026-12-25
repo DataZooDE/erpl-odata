@@ -11,13 +11,13 @@ description: >
   wants data out of an SAP system via OData, cannot find or reach a Gateway
   service, or gets 403/404 from /sap/opu. For delta extraction use
   erpl-odata-sap-odp-replication instead.
-version: 2026.10.24
+version: 2026.12.25
 user-invocable: false
 ---
 
 # ERPL-OData — SAP Gateway OData Services
 
-**Extension:** `erpl_odata` v2026.11.25 | **DuckDB:** v2.0.1 / v1.5.6
+**Extension:** `erpl_odata` v2026.12.25 | **DuckDB:** v2.0.1 / v1.5.6
 
 Gateway services are ordinary OData v2/v4 services, so everything in
 `erpl-odata-odata-and-rest` applies. This skill adds the SAP-specific discovery, URLs,
