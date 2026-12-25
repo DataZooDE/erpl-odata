@@ -16,10 +16,12 @@ namespace {
 // "__next", not on "__delta". Following such a link as though it were another page walks
 // past the end of the extraction and loses the token, leaving the subscription in
 // initial-load mode so the next read re-extracts everything. A "__next" carrying a delta
-// sigil is therefore terminal, not a page. See GitHub #102.
+// sigil is therefore terminal, not a page. See GitHub #102. The exception is a delta of several
+// pages: its page links repeat the old token beside "$skiptoken", and reading one of them as the
+// end loses every row after page 1 without an error. ODataDeltaLink::IsDeltaLink tells them apart.
 bool IsDeltaLink(const std::string &url)
 {
-    return !ODataDeltaLink::ExtractToken(url).empty();
+    return ODataDeltaLink::IsDeltaLink(url) && !ODataDeltaLink::ExtractToken(url).empty();
 }
 
 } // namespace

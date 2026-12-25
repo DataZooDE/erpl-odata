@@ -164,3 +164,98 @@ TEST_CASE("token recovery after a cross-origin last page does not send credentia
     REQUIRE(state->RowCount() == 1);
     CHECK(duckdb_compat::ResultValue(*state, 0, 0).ToString() == "D_FROM_SERVICE");
 }
+
+// SAP Gateway pages a DELTA by repeating the request's own "!deltatoken" beside "$skiptoken" on "__next".
+// Seen on an ABAP 7.5x system: 15000 rows a page, eleven and more pages, the same old token on every link.
+// Reading that link as the end of the extraction returned page 1 as if it were everything, without an error, and
+// left the old token in place. Only the last page has the new token.
+namespace {
+
+void ServeThreePageDelta(ODataTestServer &server, const std::string &skiptoken_name, const std::string &last_link)
+{
+    const std::string entity_path = SERVICE + "/" + ENTITY_SET;
+    const std::string next = server.Url(entity_path) + "?!deltatoken='D_OLD'&$format=json&" + skiptoken_name + "=R_";
+    server.ServeMetadataFixture(SERVICE + "/$metadata", "edm_sap_odp_bw_fact.xml");
+    server.ServeMetadataFixture(entity_path + "/$metadata", "edm_sap_odp_bw_fact.xml");
+    const auto page = [entity_path](const std::string &skip) {
+        return [entity_path, skip](const RecordedRequest &request) {
+            return request.path == entity_path && request.query.find("skiptoken=" + skip) != std::string::npos;
+        };
+    };
+    server.OnMatch(page("R_3"), CannedResponse::Json(R"({"d":{"results":[)" + Rows(4, 1) + "]," + last_link + "}}"));
+    server.OnMatch(page("R_2"), CannedResponse::Json(R"({"d":{"results":[)" + Rows(2, 2) + R"(],"__next":")" + next + R"(3"}})"));
+    server.OnMatch(
+        [entity_path](const RecordedRequest &request) {
+            return request.path == entity_path && request.query.find("deltatoken") != std::string::npos;
+        },
+        CannedResponse::Json(R"({"d":{"results":[)" + Rows(0, 2) + R"(],"__next":")" + next + R"(2"}})"));
+}
+
+void CheckThreePageDelta(const std::string &skiptoken_name, const std::string &last_link)
+{
+    ODataTestServer server;
+    ServeThreePageDelta(server, skiptoken_name, last_link);
+    odp_test::TempDatabase database("odp_delta_pages");
+    auto &con = database.Conn();
+    REQUIRE_FALSE(con.Query(ErplOdataLoadSql())->HasError());
+    const std::string url = server.Url(SERVICE + "/" + ENTITY_SET);
+
+    auto read = con.Query("SELECT COUNT(*), COUNT(DISTINCT D_NW_DIV) FROM odp_odata_read('" + url +
+                          "', import_delta_token => 'D_OLD')");
+    INFO((read->HasError() ? read->GetError() : std::string()));
+    REQUIRE_FALSE(read->HasError());
+    CHECK(duckdb_compat::ResultValue(*read, 0, 0).GetValue<int64_t>() == 5);
+    CHECK(duckdb_compat::ResultValue(*read, 1, 0).GetValue<int64_t>() == 5);
+
+    auto state = con.Query("SELECT delta_token FROM erpl_web.odp_subscriptions");
+    REQUIRE_FALSE(state->HasError());
+    REQUIRE(state->RowCount() == 1);
+    CHECK(duckdb_compat::ResultValue(*state, 0, 0).ToString() == "D_NEW");
+}
+
+}  // namespace
+
+TEST_CASE("a delta of several pages is read to its last page", "[odp_delta_links][multipage][delta_pages]") {
+    SECTION("the new token arrives on __delta") {
+        CheckThreePageDelta("$skiptoken", R"("__delta":"https://sap.example.com/X_SRV/EntityOfX?!deltatoken='D_NEW'")");
+    }
+    SECTION("the new token arrives on __next (#102)") {
+        CheckThreePageDelta("$skiptoken", R"("__next":"https://sap.example.com/X_SRV/EntityOfX?$format=json&!deltatoken='D_NEW'")");
+    }
+    SECTION("the name of the page mark is percent-encoded") {
+        CheckThreePageDelta("%24skiptoken", R"("__delta":"https://sap.example.com/X_SRV/EntityOfX?!deltatoken='D_NEW'")");
+    }
+}
+
+// The token may move only after the last page. A read that breaks off on page 2 has to say so and to leave the old
+// token, or the pages that never arrived are lost.
+TEST_CASE("a delta that breaks off on its second page fails and keeps the old token",
+          "[odp_delta_links][multipage][delta_pages]") {
+    ODataTestServer server;
+    const std::string entity_path = SERVICE + "/" + ENTITY_SET;
+    server.ServeMetadataFixture(SERVICE + "/$metadata", "edm_sap_odp_bw_fact.xml");
+    server.ServeMetadataFixture(entity_path + "/$metadata", "edm_sap_odp_bw_fact.xml");
+    server.OnMatch(
+        [entity_path](const RecordedRequest &request) {
+            return request.path == entity_path && request.query.find("skiptoken=") != std::string::npos;
+        },
+        CannedResponse::Error(400, R"({"error":{"code":"X","message":{"value":"page is gone"}}})"));
+    server.OnMatch(
+        [entity_path](const RecordedRequest &request) {
+            return request.path == entity_path && request.query.find("deltatoken") != std::string::npos;
+        },
+        CannedResponse::Json(R"({"d":{"results":[)" + Rows(0, 2) + R"(],"__next":")" + server.Url(entity_path) +
+                             R"(?!deltatoken='D_OLD'&$format=json&$skiptoken=R_2"}})"));
+
+    odp_test::TempDatabase database("odp_delta_breaks_off");
+    auto &con = database.Conn();
+    REQUIRE_FALSE(con.Query(ErplOdataLoadSql())->HasError());
+    const std::string url = server.Url(SERVICE + "/" + ENTITY_SET);
+    auto read = con.Query("SELECT COUNT(*) FROM odp_odata_read('" + url + "', import_delta_token => 'D_OLD')");
+    CHECK(read->HasError());
+
+    auto state = con.Query("SELECT delta_token FROM erpl_web.odp_subscriptions");
+    REQUIRE_FALSE(state->HasError());
+    REQUIRE(state->RowCount() == 1);
+    CHECK(duckdb_compat::ResultValue(*state, 0, 0).ToString() == "D_OLD");
+}

@@ -415,6 +415,12 @@ std::string TokenAfterSigil(const std::string &url, const char *sigil) {
 } // namespace
 
 bool ODataDeltaLink::IsDeltaLink(const std::string &url) {
+    // SAP Gateway repeats the request's own token on the link to the next page of a delta:
+    // "?!deltatoken='D_OLD'&$skiptoken=R...". The page mark decides: that is a page to follow, and its token is
+    // the old one. The link that ends the extraction (GitHub #102) has no page mark.
+    if (url.find("skiptoken=") != std::string::npos) {      // "$skiptoken=" and "%24skiptoken="
+        return false;
+    }
     return url.find(V2_DELTA_SIGIL) != std::string::npos ||
            url.find(V4_DELTA_SIGIL) != std::string::npos;
 }

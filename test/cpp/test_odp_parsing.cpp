@@ -160,6 +160,14 @@ TEST_CASE("ODP does not mistake ordinary server-driven paging for a delta link",
     REQUIRE(ODataDeltaLink::ExtractDeltaLink(paging_page).empty());
 }
 
+TEST_CASE("The link to a further page of a delta is not a delta link", "[odp_parsing]") {
+    // The page link repeats the token of the request. Its token is the old one and must not be stored.
+    const std::string delta_page = R"({"d":{"results":[{"a":1}],)"
+        R"("__next":"https://sap.example.com/sap/opu/odata/sap/X_SRV/EntityOfX?!deltatoken='D1'&$format=json&$skiptoken=R1_0000000002"}})";
+    REQUIRE(ODataDeltaLink::ExtractDeltaLink(delta_page).empty());
+    REQUIRE(ODataDeltaLink::ExtractDeltaToken(delta_page).empty());
+}
+
 TEST_CASE("A v2 __delta link still works", "[odp_parsing]") {
     const std::string delta_page = R"({"d":{"results":[],)"
         R"("__delta":"https://sap.example.com/sap/opu/odata/sap/X_SRV/EntityOfX?!deltatoken=D1"}})";

@@ -134,7 +134,8 @@ public:
     // Surrounding single or double quotes, which SAP Gateway sometimes emits, are stripped.
     static std::string ExtractToken(const std::string &delta_link);
 
-    // True when the URL carries a delta token in either dialect.
+    // True when the URL carries a delta token in either dialect and is not the link to a further page of a
+    // delta, which repeats the token of the request beside "$skiptoken=".
     static bool IsDeltaLink(const std::string &url);
 
     // Convenience: the token carried by a payload, "" when the payload has no delta link.
