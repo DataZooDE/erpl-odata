@@ -16,13 +16,13 @@ description: >
   vs delegated permissions. Use when the user wants to read or write Excel or
   SharePoint data, push query results into a list or workbook, create Planner
   tasks from data, or report on M365 directory, mail or Teams activity.
-version: 2026.10.24
+version: 2026.12.25
 user-invocable: false
 ---
 
 # ERPL-OData — Microsoft 365 (Microsoft Graph)
 
-**Extension:** `erpl_odata` v2026.11.25 | **DuckDB:** v2.0.1 / v1.5.6
+**Extension:** `erpl_odata` v2026.12.25 | **DuckDB:** v2.0.1 / v1.5.6
 
 All functions here call Microsoft Graph with a `microsoft_graph` secret (see
 `erpl-odata-setup`). Every function accepts `secret := 'name'`; without it the first

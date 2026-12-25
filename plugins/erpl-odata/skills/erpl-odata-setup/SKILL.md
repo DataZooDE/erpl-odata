@@ -11,13 +11,13 @@ description: >
   opt-out. Use when the user installs erpl_odata, asks "how do I connect to
   ...", needs to authenticate, hits a certificate error, or is unsure which
   function to start with.
-version: 2026.10.24
+version: 2026.12.25
 user-invocable: false
 ---
 
 # ERPL-OData — Setup, Connecting and Authentication
 
-**Extension:** `erpl_odata` v2026.11.25 (formerly `erpl_web`) | **DuckDB:** v2.0.1 / v1.5.6
+**Extension:** `erpl_odata` v2026.12.25 (formerly `erpl_web`) | **DuckDB:** v2.0.1 / v1.5.6
 
 This skill gets a user from zero to a first authenticated query. The per-source
 skills listed under "Where to go next" take over from there.

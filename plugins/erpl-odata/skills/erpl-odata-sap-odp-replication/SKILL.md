@@ -13,13 +13,13 @@ description: >
   erpl-adt. Use when the user wants incremental or CDC loads from SAP
   extractors (0D_*, 2LIS_*), BW InfoProviders or CDS extraction views, or a
   delta load returns everything again.
-version: 2026.10.24
+version: 2026.12.25
 user-invocable: false
 ---
 
 # ERPL-OData — SAP ODP Full and Delta Replication
 
-**Extension:** `erpl_odata` v2026.11.25 | **DuckDB:** v2.0.1 / v1.5.6
+**Extension:** `erpl_odata` v2026.12.25 | **DuckDB:** v2.0.1 / v1.5.6
 
 ODP exposes SAP extractors, BW providers and CDS extraction views as OData entity sets
 named `FactsOf<ODP>`, `AttrOf<ODP>` or `EntityOf<ODP>`. The first `odp_odata_read` does
