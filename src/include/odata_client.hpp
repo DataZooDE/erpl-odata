@@ -34,6 +34,53 @@ inline bool ShouldRetryStatus(int32_t status_code)
 // Extracted from the request paths so the "transport failed, no response at all" branch stays
 // reachable in unit tests: the concrete HttpSender offers no virtual seam to inject a
 // null-returning stub through.
+inline std::string RedactUrlQueryForMessage(const std::string& raw_url)
+{
+    const auto qpos = raw_url.find('?');
+    if (qpos == std::string::npos) {
+        return SummariseUrlForMessage(raw_url);
+    }
+    const auto base = raw_url.substr(0, qpos);
+    const auto query = raw_url.substr(qpos + 1);
+    std::ostringstream out;
+    out << base << "?";
+    bool first = true;
+    size_t pos = 0;
+    while (pos <= query.size()) {
+        const auto amp = query.find('&', pos);
+        const auto pair = (amp == std::string::npos) ? query.substr(pos) : query.substr(pos, amp - pos);
+        if (!pair.empty()) {
+            if (!first) out << "&";
+            first = false;
+            const auto eq = pair.find('=');
+            const auto key = (eq == std::string::npos) ? pair : pair.substr(0, eq);
+            std::string lower_key = key;
+            for (char &ch : lower_key) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            const bool sensitive =
+                lower_key.find("token") != std::string::npos ||
+                lower_key.find("secret") != std::string::npos ||
+                lower_key.find("password") != std::string::npos ||
+                lower_key.find("passwd") != std::string::npos ||
+                lower_key.find("api_key") != std::string::npos ||
+                lower_key.find("apikey") != std::string::npos ||
+                lower_key == "sig" ||
+                lower_key == "signature" ||
+                lower_key == "auth" ||
+                lower_key == "authorization";
+            if (eq == std::string::npos) {
+                out << key;
+            } else if (sensitive) {
+                out << key << "=***";
+            } else {
+                out << pair;
+            }
+        }
+        if (amp == std::string::npos) break;
+        pos = amp + 1;
+    }
+    return SummariseUrlForMessage(out.str());
+}
+
 inline void ThrowIfNoResponse(const HttpResponse* http_response, const std::string& request_url)
 {
     if (http_response != nullptr) {
@@ -41,10 +88,9 @@ inline void ThrowIfNoResponse(const HttpResponse* http_response, const std::stri
     }
 
     std::stringstream ss;
-    ss << "No response from OData service at: " << request_url << std::endl;
+    ss << "No response from OData service at: " << RedactUrlQueryForMessage(request_url) << std::endl;
     ss << "The request failed before any response was received "
-       << "(check DNS resolution, network connectivity, proxy and TLS settings)." << std::endl;
-    ss << cpptrace::generate_trace(0, 10).to_string() << std::endl;
+       << "(check DNS resolution, network connectivity, proxy and TLS settings).";
     throw std::runtime_error(ss.str());
 }
 
@@ -380,9 +426,10 @@ protected:
 
         if (http_response->Code() != 200) {
             std::stringstream ss;
-            ss << "Failed to get OData response from " << modified_url.ToString()
+            ss << "Failed to get OData response from " << RedactUrlQueryForMessage(modified_url.ToString())
                << ": HTTP " << http_response->Code() << std::endl;
-            ss << "Content: " << std::endl << http_response->Content();
+            ss << "Content: " << std::endl
+               << odp_trace::TruncateBody(erpl_odata::RedactBody(http_response->Content()));
             throw std::runtime_error(ss.str());
         }
 

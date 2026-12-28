@@ -113,6 +113,9 @@ private:
     
     // Filter translation methods
     std::string TranslateFilter(const duckdb::TableFilter &filter, const std::string &column_name) const;
+    // Strict variant for optimizer safety: sets `complete = false` if ANY filter node or
+    // conjunct (at any nesting depth) is skipped, advisory, optional, or untranslatable.
+    std::string TranslateFilterStrict(const duckdb::TableFilter &filter, const std::string &column_name, bool &complete) const;
     std::string TranslateConstantComparison(const duckdb::Value &constant, duckdb::ExpressionType comparison_type, const std::string &column_name) const;
     std::string TranslateInFilter(const duckdb_compat::InFilter &filter, const std::string &column_name) const;
     std::string TranslateConjunction(const duckdb_compat::ConjunctionAndFilter &filter, const std::string &column_name) const;

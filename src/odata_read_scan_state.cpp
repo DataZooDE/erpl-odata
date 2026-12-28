@@ -172,7 +172,9 @@ bool ODataReadBindData::TryAdoptPageForStreaming(std::shared_ptr<ODataEntitySetR
     active_page_row_cursor_ = 0;
     active_page_row_count_ = has_rows ? row_count : 0;
     active_page_has_next_ = response->NextUrl().has_value();
-    active_page_streaming_ = true;
+    // Only mark streaming active when this page actually has rows to emit; an empty page
+    // with a next link must immediately enter the next-page loop instead of ending the scan.
+    active_page_streaming_ = (active_page_row_count_ > 0);
     row_buffer->SetHasNextPage(active_page_has_next_);
     return true;
 }
@@ -295,8 +297,14 @@ void ODataReadBindData::FetchAdditionalPagesIfNeeded(
     duckdb::optional_ptr<duckdb::ClientContext> context,
     const SchemaInfo& schema_info) {
     // Streaming path: fetch next page only when the current page has no remaining rows.
-    if (active_page_streaming_ && active_page_row_cursor_ < active_page_row_count_) {
-        return;
+    if (active_page_streaming_) {
+        if (active_page_row_cursor_ < active_page_row_count_) {
+            return;
+        }
+        // Exhausted page: clear stream flag so the next-page loop below runs.
+        active_page_response_.reset();
+        active_page_json_.reset();
+        active_page_streaming_ = false;
     }
     if (row_buffer->HasMoreRows()) {
         const idx_t target = STANDARD_VECTOR_SIZE;

@@ -239,8 +239,8 @@ static unique_ptr<FunctionData> ODataDescribeBind(
     auto extract_entity_set_name = [](const std::string &raw_url) -> std::string {
         HttpUrl parsed_url(raw_url);
         auto path = parsed_url.Path();
-        if (!path.empty() && path.back() == '/') {
-            return {};
+        while (!path.empty() && path.back() == '/') {
+            path.pop_back();
         }
         auto last_slash = path.find_last_of('/');
         if (last_slash == std::string::npos) {
@@ -258,8 +258,36 @@ static unique_ptr<FunctionData> ODataDescribeBind(
         return entity_set_part;
     };
 
-    const bool is_obvious_service_root = ODataReadBindData::LooksLikeServiceRootUrl(url) ||
-                                         (!HttpUrl(url).Path().empty() && HttpUrl(url).Path().back() == '/');
+    auto direct_entity_set_name = [](const HttpUrl &norm_url) -> std::string {
+        auto path = norm_url.Path();
+        while (!path.empty() && path.back() == '/') {
+            path.pop_back();
+        }
+        if (path.empty() || path.find('(') != std::string::npos) {
+            return {};
+        }
+        HttpUrl stripped = norm_url;
+        stripped.Path(path);
+        ODataUrlResolver resolver;
+        HttpUrl meta_url(resolver.resolveMetadataUrl(stripped, ""));
+        auto meta_path = meta_url.Path();
+        const std::string meta_suffix = "/$metadata";
+        if (meta_path.size() >= meta_suffix.size() &&
+            meta_path.compare(meta_path.size() - meta_suffix.size(), meta_suffix.size(), meta_suffix) == 0) {
+            auto root_path = meta_path.substr(0, meta_path.size() - meta_suffix.size());
+            if (path.size() > root_path.size() + 1 &&
+                path.compare(0, root_path.size(), root_path) == 0 &&
+                path[root_path.size()] == '/') {
+                auto rel = path.substr(root_path.size() + 1);
+                if (!rel.empty() && rel.find('/') == std::string::npos) {
+                    return rel;
+                }
+            }
+        }
+        return {};
+    };
+
+    const bool is_obvious_service_root = ODataReadBindData::LooksLikeServiceRootUrl(url);
     const bool is_datasphere = ODataReadBindData::IsDatasphereUrl(url);
 
     // Fetch schema from cached $metadata first instead of downloading an unbounded data page.
@@ -290,11 +318,21 @@ static unique_ptr<FunctionData> ODataDescribeBind(
                 resolved = true;
                 ERPL_TRACE_INFO("ODATA_DESCRIBE_BIND", "Resolved service root from $metadata");
             } else {
-                const auto candidate_name = extract_entity_set_name(url);
-                auto entity_client = std::make_shared<ODataEntitySetClient>(http_client, normalized_url, auth_params);
-                auto edmx = entity_client->GetMetadata();
-                entity_client->SetODataVersionDirectly(edmx.GetVersion());
+                // Strip trailing slash for metadata resolution so ".../Items/" resolves the
+                // sibling "$metadata" instead of ".../Items/$metadata" (and never mislabels it).
+                HttpUrl lookup_url = normalized_url;
+                auto p = lookup_url.Path();
+                while (!p.empty() && p.back() == '/') {
+                    p.pop_back();
+                }
+                if (!p.empty()) {
+                    lookup_url.Path(p);
+                }
+                const auto candidate_name = direct_entity_set_name(normalized_url);
                 if (!candidate_name.empty()) {
+                    auto entity_client = std::make_shared<ODataEntitySetClient>(http_client, lookup_url, auth_params);
+                    auto edmx = entity_client->GetMetadata();
+                    entity_client->SetODataVersionDirectly(edmx.GetVersion());
                     const auto sets = edmx.FindEntitySets();
                     for (const auto &es : sets) {
                         if (es.name == candidate_name) {

@@ -496,7 +496,8 @@ static void PushPlainODataLimits(LogicalOperator &op) {
                         }
                         if (bind_data->CanPushAllTableFilters(scan_col_ids, &get.table_filters)) {
                             const auto limit_val = static_cast<duckdb::idx_t>(limit.limit_val.GetConstantValue());
-                            if (limit_val > 0) {
+                            // Strict OData services (incl. SAP Gateway) cap $top at Int32 max.
+                            if (limit_val > 0 && limit_val <= static_cast<duckdb::idx_t>(std::numeric_limits<int32_t>::max())) {
                                 bind_data->SetPushedLimit(limit_val);
                             }
                         }

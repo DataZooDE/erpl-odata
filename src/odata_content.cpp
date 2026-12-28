@@ -597,8 +597,8 @@ duckdb::Value ODataJsonContentMixin::DeserializeJsonSignedInt32(yyjson_val* json
         return duckdb::Value(); // Return SQL NULL value
     }
     
-    if (yyjson_is_int(json_value)) {
-        int64_t val = yyjson_get_int(json_value);
+    if (yyjson_is_sint(json_value)) {
+        int64_t val = yyjson_get_sint(json_value);
         if (val >= INT32_MIN && val <= INT32_MAX) {
             return duckdb::Value::INTEGER(static_cast<int32_t>(val));
         }
@@ -825,8 +825,8 @@ duckdb::Value ODataJsonContentMixin::DeserializeJsonDecimal(yyjson_val* json_val
         std::string s = yyjson_get_str(json_value);
         return duckdb::Value(s).DefaultCastAs(duck_type);
     }
-    if (yyjson_is_int(json_value)) {
-        int64_t v = yyjson_get_int(json_value);
+    if (yyjson_is_sint(json_value)) {
+        int64_t v = yyjson_get_sint(json_value);
         return duckdb::Value::BIGINT(v).DefaultCastAs(duck_type);
     }
     if (yyjson_is_uint(json_value)) {
@@ -1699,8 +1699,8 @@ idx_t ODataEntitySetJsonContent::StreamRowsIntoChunk(
                 }
                 break;
             case duckdb::LogicalTypeId::INTEGER:
-                if (yyjson_is_int(val)) {
-                    const int64_t v = yyjson_get_int(val);
+                if (yyjson_is_sint(val)) {
+                    const int64_t v = yyjson_get_sint(val);
                     if (v >= INT32_MIN && v <= INT32_MAX) {
                         duckdb_compat::FlatData<int32_t>(vec)[r] = static_cast<int32_t>(v);
                         wrote_fast = true;

@@ -725,6 +725,9 @@ std::shared_ptr<ODataServiceResponse> ODataServiceClient::Get(bool get_next)
 
 std::string ODataServiceClient::GetMetadataContextUrl()
 {
+    if (!metadata_context_url.empty()) {
+        return metadata_context_url;
+    }
     Get();
     return current_response->MetadataContextUrl();
 }
@@ -733,18 +736,27 @@ Edmx ODataServiceClient::GetMetadata()
 {
     ERPL_TRACE_INFO("ODATA_CLIENT", "ODataServiceClient::GetMetadata() called - handling V2/V4 compatibility");
     
-    // Try to get the metadata context URL from service root first
+    // Prefer an already-set authoritative metadata URL directly so we never issue a
+    // service-root data GET before $metadata (and never send a 2nd request on 401/403).
     std::string metadata_url;
-    try {
-        metadata_url = GetMetadataContextUrl();
-    } catch (const std::exception& e) {
-        // If service root fails (e.g., V2 service with V4 headers), fall back to direct $metadata URL
-        ERPL_TRACE_WARN("ODATA_CLIENT", "Service root request failed: " + std::string(e.what()) + ", falling back to direct $metadata URL");
-        metadata_url = url.ToString();
-        if (!metadata_url.empty() && metadata_url.back() != '/') {
-            metadata_url += "/";
+    if (!metadata_context_url.empty()) {
+        metadata_url = metadata_context_url;
+    } else {
+        try {
+            metadata_url = GetMetadataContextUrl();
+        } catch (const std::exception& e) {
+            const std::string msg = e.what();
+            if (msg.find("HTTP 401") != std::string::npos || msg.find("HTTP 403") != std::string::npos) {
+                throw;
+            }
+            // If service root fails (e.g., V2 service with V4 headers), fall back to direct $metadata URL
+            ERPL_TRACE_WARN("ODATA_CLIENT", "Service root request failed: " + msg + ", falling back to direct $metadata URL");
+            metadata_url = url.ToString();
+            if (!metadata_url.empty() && metadata_url.back() != '/') {
+                metadata_url += "/";
+            }
+            metadata_url += "$metadata";
         }
-        metadata_url += "$metadata";
     }
     
     // Check cache first
@@ -883,7 +895,12 @@ ODataClientFactory::ProbeResult ODataClientFactory::ProbeUrlInternal(
     HttpUrl normalized_url = NormalizeUrl(url);
     HttpUrl request_url = normalized_url;
 
-    if (inject_top_one) {
+    const auto req_path = request_url.Path();
+    const bool path_ends_slash = !req_path.empty() && req_path.back() == '/';
+    const bool looks_like_keyed_entity = (req_path.find('(') != std::string::npos &&
+                                          (req_path.size() < 4 || req_path.substr(req_path.size() - 4) != "/Set"));
+    bool injected_here = false;
+    if (inject_top_one && !path_ends_slash && !looks_like_keyed_entity) {
         const auto q = request_url.Query();
         const bool has_top = (q.find("$top=") != std::string::npos) ||
                              (q.find("%24top=") != std::string::npos) ||
@@ -891,6 +908,7 @@ ODataClientFactory::ProbeResult ODataClientFactory::ProbeUrlInternal(
                              (q.find("?top=") != std::string::npos);
         if (!has_top) {
             request_url.Query(q.empty() ? "?$top=1" : (q + "&$top=1"));
+            injected_here = true;
             if (did_inject_top_one) {
                 *did_inject_top_one = true;
             }
@@ -910,6 +928,28 @@ ODataClientFactory::ProbeResult ODataClientFactory::ProbeUrlInternal(
     }
 
     auto http_response = http_client->SendRequest(http_request);
+
+    // Some non-collection targets (single-valued navigation properties, service roots without
+    // .svc or trailing '/') reject $top with HTTP 400 or 501. Retry once without the injected
+    // $top=1. Never retry 401/403 or any caller-supplied $top.
+    if (injected_here && http_response != nullptr &&
+        (http_response->Code() == 400 || http_response->Code() == 501)) {
+        ERPL_TRACE_WARN("ODATA_FACTORY",
+                        "Probe with injected $top=1 returned HTTP " + std::to_string(http_response->Code()) +
+                        "; retrying once without $top");
+        if (did_inject_top_one) {
+            *did_inject_top_one = false;
+        }
+        HttpRequest retry_request(HttpMethod::GET, normalized_url);
+        if (auth_params != nullptr) {
+            retry_request.AuthHeadersFromParams(*auth_params);
+        }
+        if (max_page_size.has_value()) {
+            retry_request.headers["Prefer"] =
+                "odata.maxpagesize=" + std::to_string(max_page_size.value());
+        }
+        http_response = http_client->SendRequest(retry_request);
+    }
 
     if (http_response == nullptr || http_response->Code() != 200) {
         std::stringstream ss;

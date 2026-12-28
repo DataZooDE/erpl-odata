@@ -284,38 +284,57 @@ ODataReadBind(ClientContext &context, TableFunctionBindInput &input,
           entity_client->SetMaxPageSize(max_page_size.value());
         }
 
-        // Extract candidate entity set name from last path segment (strip query & key parens).
+        // Use the $metadata-first shortcut ONLY when the entity-set segment sits directly
+        // under the resolved service root (never for navigation paths like Orders(1)/Items).
         auto path = normalized_url.Path();
-        auto last_slash = path.find_last_of('/');
-        std::string candidate_name = (last_slash == std::string::npos) ? path : path.substr(last_slash + 1);
-        auto paren_pos = candidate_name.find('(');
-        if (paren_pos != std::string::npos) {
-          candidate_name = candidate_name.substr(0, paren_pos);
+        while (!path.empty() && path.back() == '/') {
+          path.pop_back();
+        }
+        bool is_direct_entity_set = false;
+        std::string candidate_name;
+        if (!path.empty() && path.find('(') == std::string::npos) {
+          ODataUrlResolver resolver;
+          HttpUrl meta_url(resolver.resolveMetadataUrl(normalized_url, ""));
+          auto meta_path = meta_url.Path();
+          const std::string meta_suffix = "/$metadata";
+          if (meta_path.size() >= meta_suffix.size() &&
+              meta_path.compare(meta_path.size() - meta_suffix.size(), meta_suffix.size(), meta_suffix) == 0) {
+            auto root_path = meta_path.substr(0, meta_path.size() - meta_suffix.size());
+            if (path.size() > root_path.size() + 1 &&
+                path.compare(0, root_path.size(), root_path) == 0 &&
+                path[root_path.size()] == '/') {
+              auto rel = path.substr(root_path.size() + 1);
+              if (!rel.empty() && rel.find('/') == std::string::npos) {
+                candidate_name = rel;
+                is_direct_entity_set = true;
+              }
+            }
+          }
         }
 
-        auto edmx = entity_client->GetMetadata();
-        entity_client->SetODataVersionDirectly(edmx.GetVersion());
+        if (is_direct_entity_set) {
+          auto edmx = entity_client->GetMetadata();
+          entity_client->SetODataVersionDirectly(edmx.GetVersion());
 
-        bool found_entity_set = false;
-        const auto sets = edmx.FindEntitySets();
-        if (!candidate_name.empty()) {
+          bool found_entity_set = false;
+          const auto sets = edmx.FindEntitySets();
           for (const auto &es : sets) {
             if (es.name == candidate_name) {
               found_entity_set = true;
               break;
             }
           }
-        }
-        if (found_entity_set) {
-          bind_data = ODataReadBindData::FromEntitySetClient(entity_client);
-          ODataReadBindHelpers::ProcessNamedParameters(bind_data.get(), input);
-          duckdb_compat::AssignBindNames(names, bind_data->GetResultNames());
-          return_types = bind_data->GetResultTypes();
-          bound_from_metadata = true;
-          ERPL_TRACE_INFO("ODATA_BIND",
-                          duckdb::StringUtil::Format(
-                              "Bound entity set '%s' from $metadata with %d columns (zero data GET at bind)",
-                              candidate_name.c_str(), (int)return_types.size()));
+          if (found_entity_set) {
+            bind_data = ODataReadBindData::FromEntitySetClient(entity_client);
+            ODataReadBindHelpers::ProcessNamedParameters(bind_data.get(), input);
+            duckdb_compat::AssignBindNames(names, bind_data->GetResultNames());
+            return_types = bind_data->GetResultTypes();
+            bound_from_metadata = true;
+            ERPL_TRACE_INFO("ODATA_BIND",
+                            duckdb::StringUtil::Format(
+                                "Bound entity set '%s' from $metadata with %d columns (zero data GET at bind)",
+                                candidate_name.c_str(), (int)return_types.size()));
+          }
         }
       } catch (const duckdb::InvalidInputException &) {
         throw;
@@ -390,11 +409,15 @@ ODataReadBind(ClientContext &context, TableFunctionBindInput &input,
               std::vector<std::string> col_names;
               auto v4_arr = duckdb_yyjson::yyjson_obj_get(root, "value");
               auto d_obj = duckdb_yyjson::yyjson_obj_get(root, "d");
-              auto arr = (v4_arr && duckdb_yyjson::yyjson_is_arr(v4_arr))
-                             ? v4_arr
-                             : ((d_obj && duckdb_yyjson::yyjson_is_obj(d_obj))
-                                    ? duckdb_yyjson::yyjson_obj_get(d_obj, "results")
-                                    : nullptr);
+              duckdb_yyjson::yyjson_val *arr = nullptr;
+              if (v4_arr && duckdb_yyjson::yyjson_is_arr(v4_arr)) {
+                arr = v4_arr;
+              } else if (d_obj && duckdb_yyjson::yyjson_is_arr(d_obj)) {
+                // V2 direct {"d":[...]} array shape
+                arr = d_obj;
+              } else if (d_obj && duckdb_yyjson::yyjson_is_obj(d_obj)) {
+                arr = duckdb_yyjson::yyjson_obj_get(d_obj, "results");
+              }
               if (arr && duckdb_yyjson::yyjson_is_arr(arr)) {
                 auto first_row = duckdb_yyjson::yyjson_arr_get_first(arr);
                 if (first_row && duckdb_yyjson::yyjson_is_obj(first_row)) {
@@ -445,8 +468,6 @@ ODataReadBind(ClientContext &context, TableFunctionBindInput &input,
           ODataReadBindHelpers::ProcessExpandClause(bind_data.get(),
                                                     url_expand_clause);
         }
-        // Only needed when page one was buffered before expand schema was parsed.
-        bind_data->ExtractExpandedDataFromBufferedFirstPage();
         duckdb_compat::AssignBindNames(names, bind_data->GetResultNames());
         return_types = bind_data->GetResultTypes();
       }

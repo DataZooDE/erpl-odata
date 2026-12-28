@@ -1,10 +1,15 @@
 #include "catch.hpp"
 
 #include "charset_converter.hpp"
+#include "datazoo/http/exchange.hpp"
+#include "datazoo/http/httplib_transport.hpp"
 #include "duckdb.hpp"
 #include "duckdb_compat.hpp"
 #include "duckdb_compat/filter.hpp"
 #include "duckdb/common/types/time.hpp"
+#include "duckdb/planner/filter/bloom_filter.hpp"
+#include "duckdb/planner/filter/conjunction_filter.hpp"
+#include "duckdb/planner/filter/optional_filter.hpp"
 #include "odata_client.hpp"
 #include "odata_predicate_pushdown_helper.hpp"
 #include "odata_test_server.hpp"
@@ -19,6 +24,7 @@
 #include <zlib.h>
 
 #include <atomic>
+#include <cerrno>
 #include <cstring>
 #include <string>
 #include <thread>
@@ -371,6 +377,51 @@ TEST_CASE("Q2: CharsetConverter converts single-byte encodings directly to UTF-8
 // ---------------------------------------------------------------------------
 
 TEST_CASE("Q2: transport requests gzip, decodes gzip body, and retries once on stale keep-alive socket", "[q2_odata]") {
+    // Use a private ConnectionPool + Exchange + HttplibTransport so earlier tests' pooled
+    // connections never affect reuse deterministically.
+    datazoo::http::TransportConfig cfg;
+    cfg.connect_timeout = std::chrono::milliseconds(5000);
+    cfg.read_timeout = std::chrono::milliseconds(5000);
+    datazoo::http::HttplibTransport transport(cfg);
+    datazoo::http::ConnectionPool pool;
+    datazoo::http::SharedGovernor governor;
+
+    auto read_full_headers = [](int fd, std::string &out) -> bool {
+        out.clear();
+        char buf[4096];
+        while (out.find("\r\n\r\n") == std::string::npos) {
+            const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
+            if (n < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                return false;
+            }
+            if (n == 0) {
+                return false;
+            }
+            out.append(buf, static_cast<size_t>(n));
+        }
+        return true;
+    };
+    auto send_all = [](int fd, const std::string &data) -> bool {
+        size_t sent = 0;
+        while (sent < data.size()) {
+            const ssize_t n = ::send(fd, data.data() + sent, data.size() - sent, MSG_NOSIGNAL);
+            if (n < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                return false;
+            }
+            if (n == 0) {
+                return false;
+            }
+            sent += static_cast<size_t>(n);
+        }
+        return true;
+    };
+
     const int srv = ::socket(AF_INET, SOCK_STREAM, 0);
     REQUIRE(srv >= 0);
     int yes = 1;
@@ -393,17 +444,14 @@ TEST_CASE("Q2: transport requests gzip, decodes gzip body, and retries once on s
     std::atomic<bool> saw_gzip_header{false};
     std::atomic<bool> saw_stale_close{false};
     std::atomic<int> served_ok{0};
-    std::atomic<ssize_t> n2_val{-999};
+    std::atomic<int> accept_count{0};
 
     std::thread server_thread([&]() {
-        // Conn 1: serve request #1 with gzip and keep connection alive, then close after reading
-        // request #2 header so the client hits a stale socket and retries on Conn 2!
         const int c1 = ::accept(srv, nullptr, nullptr);
         if (c1 >= 0) {
-            char buf[4096];
-            const ssize_t n1 = ::recv(c1, buf, sizeof(buf), 0);
-            if (n1 > 0) {
-                std::string req1(buf, static_cast<size_t>(n1));
+            accept_count.fetch_add(1);
+            std::string req1;
+            if (read_full_headers(c1, req1)) {
                 if (req1.find("gzip") != std::string::npos) {
                     saw_gzip_header.store(true);
                 }
@@ -413,58 +461,57 @@ TEST_CASE("Q2: transport requests gzip, decodes gzip body, and retries once on s
                     "Content-Encoding: gzip\r\n"
                     "Connection: keep-alive\r\n"
                     "Content-Length: " + std::to_string(gz_body.size()) + "\r\n\r\n" + gz_body;
-                (void)::send(c1, resp.data(), resp.size(), 0);
-                served_ok.fetch_add(1);
-
-                // Read second request on reused socket, then close abruptly without responding.
-                const ssize_t n2 = ::recv(c1, buf, sizeof(buf), 0);
-                n2_val.store(n2);
-                if (n2 > 0) {
-                    saw_stale_close.store(true);
+                if (send_all(c1, resp)) {
+                    served_ok.fetch_add(1);
+                    std::string req2;
+                    if (read_full_headers(c1, req2)) {
+                        // Drop reused connection without replying so Exchange retries on c2.
+                        saw_stale_close.store(true);
+                    }
                 }
             }
             ::close(c1);
         }
 
-        // Conn 2: retry lands here and succeeds.
         const int c2 = ::accept(srv, nullptr, nullptr);
         if (c2 >= 0) {
-            char buf[4096];
-            const ssize_t n = ::recv(c2, buf, sizeof(buf), 0);
-            if (n > 0) {
+            accept_count.fetch_add(1);
+            std::string req_retry;
+            if (read_full_headers(c2, req_retry)) {
                 std::string resp =
                     "HTTP/1.1 200 OK\r\n"
                     "Content-Type: application/json\r\n"
                     "Content-Encoding: gzip\r\n"
                     "Connection: close\r\n"
                     "Content-Length: " + std::to_string(gz_body.size()) + "\r\n\r\n" + gz_body;
-                (void)::send(c2, resp.data(), resp.size(), 0);
-                served_ok.fetch_add(1);
+                if (send_all(c2, resp)) {
+                    served_ok.fetch_add(1);
+                }
             }
             ::close(c2);
         }
         ::close(srv);
     });
 
-    TestDatabase db;
-    auto &con = db.Con();
-    REQUIRE_FALSE(con.Query(ErplOdataLoadSql())->HasError());
-    const std::string url = "http://127.0.0.1:" + std::to_string(port) + "/gz/Items";
+    const auto url = datazoo::http::ParseUrl("http://127.0.0.1:" + std::to_string(port) + "/gz/Items");
+    datazoo::http::Policy policy;
+    policy.max_retries = 2;
+    datazoo::http::ExchangeParts parts{transport, pool, governor, datazoo::http::Clock::System()};
 
-    auto r1 = con.Query("SELECT content FROM http_get('" + url + "')");
-    INFO((r1->HasError() ? r1->GetError() : std::string()));
-    REQUIRE_FALSE(r1->HasError());
-    REQUIRE(duckdb_compat::ResultValue(*r1, 0, 0).GetValue<std::string>() == plain_body);
+    auto r1 = datazoo::http::Exchange(parts, datazoo::http::Request::Make("GET", url), {}, policy, nullptr).Run();
+    REQUIRE(r1.attempt.Answered());
+    REQUIRE(r1.attempt.response.status == 200);
+    REQUIRE(r1.attempt.response.body == plain_body);
 
-    auto r2 = con.Query("SELECT content FROM http_get('" + url + "')");
-    INFO((r2->HasError() ? r2->GetError() : std::string()));
-    REQUIRE_FALSE(r2->HasError());
-    REQUIRE(duckdb_compat::ResultValue(*r2, 0, 0).GetValue<std::string>() == plain_body);
+    auto r2 = datazoo::http::Exchange(parts, datazoo::http::Request::Make("GET", url), {}, policy, nullptr).Run();
+    REQUIRE(r2.attempt.Answered());
+    REQUIRE(r2.attempt.response.status == 200);
+    REQUIRE(r2.attempt.response.body == plain_body);
 
     server_thread.join();
-    INFO("n2=" << n2_val.load());
     REQUIRE(saw_gzip_header.load());
     REQUIRE(saw_stale_close.load());
+    REQUIRE(accept_count.load() == 2);
     REQUIRE(served_ok.load() == 2);
 }
 
@@ -499,4 +546,198 @@ TEST_CASE("Q2: direct JSON streaming emits > 2048 rows accurately across chunks"
     REQUIRE(duckdb_compat::ResultValue(*res, 0, 0).GetValue<int64_t>() == 2500);
     REQUIRE(duckdb_compat::ResultValue(*res, 1, 0).GetValue<int64_t>() == 2499LL * 2500LL / 2);
     REQUIRE(duckdb_compat::ResultValue(*res, 2, 0).GetValue<int64_t>() == 2499LL * 2500LL / 2 * 1000000LL);
+}
+
+// ---------------------------------------------------------------------------
+// 10. Review regression tests (Claude + Codex round 1)
+// ---------------------------------------------------------------------------
+
+TEST_CASE("Q2: empty first page with next link continues pagination (V4 and V2, plain and prepared)", "[q2_odata]") {
+    for (const bool is_v2 : {false, true}) {
+        INFO((is_v2 ? "V2" : "V4"));
+        ODataTestServer server;
+        const std::string prefix = is_v2 ? "/empty1_v2" : "/empty1_v4";
+        const std::string context = server.Url(prefix + "/$metadata") + "#Items";
+        const std::string entity_url = server.Url(prefix + "/Items");
+        server.ServeMetadata(prefix + "/$metadata", is_v2 ? V2_METADATA : V4_METADATA);
+
+        const std::vector<std::string> p2 = {R"({"Id":10,"Name":"Ten"})", R"({"Id":20,"Name":"Twenty"})"};
+        server.OnMatch([prefix](const RecordedRequest &r) {
+            return r.path == prefix + "/Items" && r.QueryParam("$skiptoken") == "2";
+        }, CannedResponse::Json(is_v2 ? MakeV2Page(p2) : MakeV4Page(context, p2)));
+        server.OnPath(prefix + "/Items",
+                      CannedResponse::Json(is_v2 ? MakeV2Page({}, entity_url + "?$format=json&$skiptoken=2")
+                                                 : MakeV4Page(context, {}, entity_url + "?$format=json&$skiptoken=2")));
+
+        TestDatabase db;
+        auto &con = db.Con();
+        REQUIRE_FALSE(con.Query(ErplOdataLoadSql())->HasError());
+
+        auto plain = con.Query("SELECT Id, Name FROM odata_read('" + entity_url + "') ORDER BY Id");
+        INFO((plain->HasError() ? plain->GetError() : std::string()));
+        REQUIRE_FALSE(plain->HasError());
+        REQUIRE(plain->RowCount() == 2);
+        REQUIRE(duckdb_compat::ResultValue(*plain, 0, 0).GetValue<int32_t>() == 10);
+        REQUIRE(duckdb_compat::ResultValue(*plain, 0, 1).GetValue<int32_t>() == 20);
+
+        REQUIRE_FALSE(con.Query("PREPARE ep AS SELECT COUNT(Id) FROM odata_read('" + entity_url + "')")->HasError());
+        for (int i = 0; i < 2; ++i) {
+            auto r = con.Query("EXECUTE ep");
+            REQUIRE_FALSE(r->HasError());
+            REQUIRE(duckdb_compat::ResultValue(*r, 0, 0).GetValue<int64_t>() == 2);
+        }
+    }
+}
+
+namespace duckdb { class BFTableFilter; class LegacyBFTableFilter; }
+namespace {
+using Q2BloomFilter = std::conditional_t<duckdb_compat::NEW_TABLE_FILTERS,
+                                         duckdb::LegacyBFTableFilter, duckdb::BFTableFilter>;
+template <class F = Q2BloomFilter>
+auto MakeQ2Bloom(int)
+    -> decltype(F(std::declval<duckdb::shared_ptr<const duckdb::BloomFilter>>(), false, std::string(),
+                  duckdb::LogicalType()),
+                duckdb::unique_ptr<F>()) {
+    return duckdb::make_uniq<F>(duckdb::make_shared_ptr<duckdb::BloomFilter>(), false, "Col",
+                                duckdb::LogicalType(duckdb::LogicalTypeId::INTEGER));
+}
+template <class F = Q2BloomFilter>
+duckdb::unique_ptr<F> MakeQ2Bloom(long) {
+    static duckdb::BloomFilter bloom;
+    return duckdb::make_uniq<F>(bloom, false, "Col", duckdb::LogicalType(duckdb::LogicalTypeId::INTEGER));
+}
+} // namespace
+
+TEST_CASE("Q2: CanPushAllFilters rejects ConjunctionAndFilter with omitted optional child", "[q2_odata]") {
+    ODataPredicatePushdownHelper helper({"Col"});
+    helper.SetODataVersion(ODataVersion::V4);
+
+    auto conj = duckdb::make_uniq<duckdb_compat::ConjunctionAndFilter>();
+    conj->child_filters.push_back(
+        duckdb::make_uniq<duckdb_compat::ConstantFilter>(duckdb::ExpressionType::COMPARE_EQUAL, Value::INTEGER(1)));
+    conj->child_filters.push_back(
+        duckdb::make_uniq<duckdb_compat::OptionalFilter>(MakeQ2Bloom(0)));
+
+    duckdb::TableFilterSet set;
+    duckdb_compat::SetFilter(set, 0, std::move(conj));
+    REQUIRE_FALSE(helper.CanPushAllFilters(&set));
+}
+
+TEST_CASE("Q2: service-root odata_describe sends only one request on HTTP 401", "[q2_odata]") {
+    ODataTestServer server;
+    server.OnPath("/authsvc.svc/$metadata", CannedResponse::Json(R"({"error":"unauthorized"})", 401));
+    server.OnPath("/authsvc.svc/", CannedResponse::Json(R"({"error":"unauthorized"})", 401));
+
+    TestDatabase db;
+    auto &con = db.Con();
+    REQUIRE_FALSE(con.Query(ErplOdataLoadSql())->HasError());
+
+    auto res = con.Query("SELECT * FROM odata_describe('" + server.Url("/authsvc.svc/") + "')");
+    REQUIRE(res->HasError());
+    const auto total_reqs = server.RequestsFor("/authsvc.svc/$metadata").size() +
+                            server.RequestsFor("/authsvc.svc/").size();
+    REQUIRE(total_reqs == 1);
+}
+
+TEST_CASE("Q2: Edm.Int32 out-of-range integer fails strict_typing instead of wrapping", "[q2_odata]") {
+    ODataTestServer server;
+    const std::string context = server.Url("/i32/$metadata") + "#Items";
+    server.ServeMetadata("/i32/$metadata", V4_METADATA);
+    server.OnPath("/i32/Items",
+                  CannedResponse::Json(MakeV4Page(context, {R"({"Id":2147483648,"Name":"TooBig"})"})));
+
+    TestDatabase db;
+    auto &con = db.Con();
+    REQUIRE_FALSE(con.Query(ErplOdataLoadSql())->HasError());
+
+    auto res = con.Query("SELECT Id FROM odata_read('" + server.Url("/i32/Items") + "', strict_typing := true)");
+    REQUIRE(res->HasError());
+}
+
+TEST_CASE("Q2: trailing-slash entity set in odata_describe reports entity_set, not service", "[q2_odata]") {
+    ODataTestServer server;
+    server.ServeMetadata("/ts/$metadata", V4_METADATA);
+
+    TestDatabase db;
+    auto &con = db.Con();
+    REQUIRE_FALSE(con.Query(ErplOdataLoadSql())->HasError());
+
+    auto res = con.Query("SELECT resource_type, entity_set_name FROM odata_describe('" +
+                         server.Url("/ts/Items/") + "')");
+    INFO((res->HasError() ? res->GetError() : std::string()));
+    REQUIRE_FALSE(res->HasError());
+    REQUIRE(res->RowCount() == 1);
+    REQUIRE(duckdb_compat::ResultValue(*res, 0, 0).GetValue<std::string>() == "entity_set");
+    REQUIRE(duckdb_compat::ResultValue(*res, 1, 0).GetValue<std::string>() == "Items");
+}
+
+TEST_CASE("Q2: navigation path Orders(1)/Items does not falsely bind unrelated Items set", "[q2_odata]") {
+    ODataTestServer server;
+    const std::string context = server.Url("/nav/$metadata") + "#NavItems";
+    server.ServeMetadata("/nav/$metadata", V4_METADATA);
+    server.OnPath("/nav/Orders(1)/Items",
+                  CannedResponse::Json(MakeV4Page(context, {R"({"NavCol":"ok"})"})));
+
+    TestDatabase db;
+    auto &con = db.Con();
+    REQUIRE_FALSE(con.Query(ErplOdataLoadSql())->HasError());
+
+    auto res = con.Query("SELECT NavCol FROM odata_read('" + server.Url("/nav/Orders(1)/Items") + "')");
+    INFO((res->HasError() ? res->GetError() : std::string()));
+    REQUIRE_FALSE(res->HasError());
+    REQUIRE(res->RowCount() == 1);
+    REQUIRE(duckdb_compat::ResultValue(*res, 0, 0).GetValue<std::string>() == "ok");
+}
+
+TEST_CASE("Q2: V2 direct d-array fallback extracts schema when $metadata unavailable", "[q2_odata]") {
+    ODataTestServer server;
+    server.OnPath("/v2arr/$metadata", CannedResponse::Json("not found", 404));
+    server.OnPath("/v2arr/Rows",
+                  CannedResponse::Json(R"({"d":[{"Code":"A","Val":"1"},{"Code":"B","Val":"2"}]})"));
+
+    TestDatabase db;
+    auto &con = db.Con();
+    REQUIRE_FALSE(con.Query(ErplOdataLoadSql())->HasError());
+
+    auto res = con.Query("SELECT Code, Val FROM odata_read('" + server.Url("/v2arr/Rows") + "') ORDER BY Code");
+    INFO((res->HasError() ? res->GetError() : std::string()));
+    REQUIRE_FALSE(res->HasError());
+    REQUIRE(res->RowCount() == 2);
+    REQUIRE(duckdb_compat::ResultValue(*res, 0, 0).GetValue<std::string>() == "A");
+}
+
+TEST_CASE("Q2: LIMIT above INT32_MAX does not push $top", "[q2_odata]") {
+    ODataTestServer server;
+    const std::string context = server.Url("/biglim/$metadata") + "#Items";
+    server.ServeMetadata("/biglim/$metadata", V4_METADATA);
+    server.OnPath("/biglim/Items", CannedResponse::Json(MakeV4Page(context, {R"({"Id":1,"Name":"One"})"})));
+
+    TestDatabase db;
+    auto &con = db.Con();
+    REQUIRE_FALSE(con.Query(ErplOdataLoadSql())->HasError());
+
+    auto res = con.Query("SELECT Id FROM odata_read('" + server.Url("/biglim/Items") + "') LIMIT 9999999999");
+    INFO((res->HasError() ? res->GetError() : std::string()));
+    REQUIRE_FALSE(res->HasError());
+    const auto reqs = server.RequestsFor("/biglim/Items");
+    REQUIRE(reqs.size() == 1);
+    REQUIRE_FALSE(reqs[0].HasQueryParam("$top"));
+}
+
+TEST_CASE("Q2: error URL redacts credential query params and ThrowIfNoResponse omits cpptrace", "[q2_odata]") {
+    const auto redacted = erpl_web::RedactUrlQueryForMessage(
+        "https://host/svc/Items?api_key=MYSECRET&token=TOK123&ok=1");
+    REQUIRE(redacted.find("MYSECRET") == std::string::npos);
+    REQUIRE(redacted.find("TOK123") == std::string::npos);
+    REQUIRE(redacted.find("ok=1") != std::string::npos);
+
+    std::string err;
+    try {
+        erpl_web::ThrowIfNoResponse(nullptr, "https://host/svc/Items?access_token=S3CR3T");
+    } catch (const std::exception &e) {
+        err = e.what();
+    }
+    REQUIRE(err.find("S3CR3T") == std::string::npos);
+    REQUIRE(err.find("#0 ") == std::string::npos);
+    REQUIRE(err.find("Stack trace") == std::string::npos);
 }
