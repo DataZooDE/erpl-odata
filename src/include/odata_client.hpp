@@ -54,8 +54,12 @@ inline std::string RedactUrlQueryForMessage(const std::string& raw_url)
             first = false;
             const auto eq = pair.find('=');
             const auto key = (eq == std::string::npos) ? pair : pair.substr(0, eq);
-            std::string lower_key = key;
-            for (char &ch : lower_key) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            std::string lower_key;
+            lower_key.reserve(key.size());
+            for (char ch : key) {
+                const char lc = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                lower_key.push_back(lc == '-' ? '_' : lc);
+            }
             const bool sensitive =
                 lower_key.find("token") != std::string::npos ||
                 lower_key.find("secret") != std::string::npos ||
@@ -63,8 +67,12 @@ inline std::string RedactUrlQueryForMessage(const std::string& raw_url)
                 lower_key.find("passwd") != std::string::npos ||
                 lower_key.find("api_key") != std::string::npos ||
                 lower_key.find("apikey") != std::string::npos ||
+                lower_key.find("subscription_key") != std::string::npos ||
+                lower_key.find("credential") != std::string::npos ||
+                lower_key == "key" ||
                 lower_key == "sig" ||
                 lower_key == "signature" ||
+                lower_key == "sas" ||
                 lower_key == "auth" ||
                 lower_key == "authorization";
             if (eq == std::string::npos) {
@@ -330,6 +338,9 @@ public:
     // service page differently than it otherwise would.
     void SetMaxPageSize(uint32_t max_page_size) { max_page_size_ = max_page_size; }
 
+    // True when the most recent DoMetadataHttpGet walked up parent paths after a 404.
+    bool LastMetadataWalkedUp() const { return last_metadata_walked_up_; }
+
     // Read back so the setting survives the places a client is re-minted mid-query:
     // CloneForScan gives each execution a private cursor, and predicate pushdown rebuilds
     // the client when it changes the URL. Anything not copied at those two sites is
@@ -355,6 +366,7 @@ protected:
     // than from resolveMetadataUrl(). Only the derived form is a cache that input
     // parameters can invalidate (GitHub #190).
     bool metadata_context_url_is_authoritative = false;
+    bool last_metadata_walked_up_ = false;
     idx_t page_requests = 0;          // Pages fetched via a next link on this client
     std::optional<uint32_t> max_page_size_;  // Prefer: odata.maxpagesize=N, when asked for
 
@@ -466,6 +478,7 @@ protected:
 
     std::unique_ptr<HttpResponse> DoMetadataHttpGet(const std::string& metadata_url_raw)
     {
+        last_metadata_walked_up_ = false;
         // Sanitize: strip any query from a $metadata URL (e.g., remove "$format=json")
         std::string sanitized_raw = metadata_url_raw;
         {
@@ -618,6 +631,7 @@ protected:
 
             // 404 only: the URL is wrong rather than the service unwell, so fall back one
             // level toward the service-root $metadata.
+            last_metadata_walked_up_ = true;
             current_svc_url = current_svc_url.PopPath();
             metadata_request = HttpRequest(HttpMethod::GET, HttpUrl::MergeWithBaseUrlIfRelative(current_svc_url, sanitized_raw));
             // The rebuilt request is what SendRequest receives on later attempts, so it
@@ -658,12 +672,12 @@ protected:
         
         std::stringstream ss;
         ss << "Failed to get OData metadata from "
-           << HttpUrl::MergeWithBaseUrlIfRelative(url, sanitized_raw).ToString();
+           << RedactUrlQueryForMessage(HttpUrl::MergeWithBaseUrlIfRelative(url, sanitized_raw).ToString());
         if (metadata_response != nullptr) {
             ss << " (HTTP " << metadata_response->Code() << ")";
             auto body = metadata_response->Content();
             if (!body.empty()) {
-                ss << "\nResponse: " << body.substr(0, 4000);
+                ss << "\nResponse: " << odp_trace::TruncateBody(erpl_odata::RedactBody(body));
             }
         } else {
             ss << ": no response received";

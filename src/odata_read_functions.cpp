@@ -316,24 +316,28 @@ ODataReadBind(ClientContext &context, TableFunctionBindInput &input,
           auto edmx = entity_client->GetMetadata();
           entity_client->SetODataVersionDirectly(edmx.GetVersion());
 
-          bool found_entity_set = false;
-          const auto sets = edmx.FindEntitySets();
-          for (const auto &es : sets) {
-            if (es.name == candidate_name) {
-              found_entity_set = true;
-              break;
+          // Never trust walked-up parent $metadata (e.g., singleton nav /odata/Me/Items
+          // walking up past Me/$metadata 404 to /odata/$metadata) to match an unrelated set.
+          if (!entity_client->LastMetadataWalkedUp()) {
+            bool found_entity_set = false;
+            const auto sets = edmx.FindEntitySets();
+            for (const auto &es : sets) {
+              if (es.name == candidate_name) {
+                found_entity_set = true;
+                break;
+              }
             }
-          }
-          if (found_entity_set) {
-            bind_data = ODataReadBindData::FromEntitySetClient(entity_client);
-            ODataReadBindHelpers::ProcessNamedParameters(bind_data.get(), input);
-            duckdb_compat::AssignBindNames(names, bind_data->GetResultNames());
-            return_types = bind_data->GetResultTypes();
-            bound_from_metadata = true;
-            ERPL_TRACE_INFO("ODATA_BIND",
-                            duckdb::StringUtil::Format(
-                                "Bound entity set '%s' from $metadata with %d columns (zero data GET at bind)",
-                                candidate_name.c_str(), (int)return_types.size()));
+            if (found_entity_set) {
+              bind_data = ODataReadBindData::FromEntitySetClient(entity_client);
+              ODataReadBindHelpers::ProcessNamedParameters(bind_data.get(), input);
+              duckdb_compat::AssignBindNames(names, bind_data->GetResultNames());
+              return_types = bind_data->GetResultTypes();
+              bound_from_metadata = true;
+              ERPL_TRACE_INFO("ODATA_BIND",
+                              duckdb::StringUtil::Format(
+                                  "Bound entity set '%s' from $metadata with %d columns (zero data GET at bind)",
+                                  candidate_name.c_str(), (int)return_types.size()));
+            }
           }
         }
       } catch (const duckdb::InvalidInputException &) {

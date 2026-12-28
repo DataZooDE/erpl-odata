@@ -741,3 +741,194 @@ TEST_CASE("Q2: error URL redacts credential query params and ThrowIfNoResponse o
     REQUIRE(err.find("#0 ") == std::string::npos);
     REQUIRE(err.find("Stack trace") == std::string::npos);
 }
+
+// ---------------------------------------------------------------------------
+// 11. Round-2 review regression tests (Claude + Codex round 2)
+// ---------------------------------------------------------------------------
+
+TEST_CASE("Q2: OR(AND(required, optional_bloom), required) keeps both required predicates and withholds $top", "[q2_odata]") {
+    auto and_branch = duckdb::make_uniq<duckdb_compat::ConjunctionAndFilter>();
+    and_branch->child_filters.push_back(
+        duckdb::make_uniq<duckdb_compat::ConstantFilter>(duckdb::ExpressionType::COMPARE_EQUAL, Value::INTEGER(1)));
+    and_branch->child_filters.push_back(
+        duckdb::make_uniq<duckdb_compat::OptionalFilter>(MakeQ2Bloom(0)));
+
+    auto or_filter = duckdb::make_uniq<duckdb_compat::ConjunctionOrFilter>();
+    or_filter->child_filters.push_back(std::move(and_branch));
+    or_filter->child_filters.push_back(
+        duckdb::make_uniq<duckdb_compat::ConstantFilter>(duckdb::ExpressionType::COMPARE_EQUAL, Value::INTEGER(2)));
+
+    ODataPredicatePushdownHelper helper({"Col"});
+    helper.SetODataVersion(ODataVersion::V4);
+    duckdb::TableFilterSet set;
+    duckdb_compat::SetFilter(set, 0, std::move(or_filter));
+
+    REQUIRE_FALSE(helper.CanPushAllFilters(&set));
+    helper.ConsumeFilters(&set);
+    const auto clause = helper.FilterClause();
+    REQUIRE_FALSE(clause.empty());
+    const auto decoded = ODataUrlCodec::decodeQueryValue(clause.substr(8));
+    REQUIRE(decoded.find("Col eq 1") != std::string::npos);
+    REQUIRE(decoded.find("Col eq 2") != std::string::npos);
+    REQUIRE(decoded.find(" or ") != std::string::npos);
+}
+
+TEST_CASE("Q2: non-.svc trailing-slash service root probes <url>/$metadata first and fails immediately on 401/403", "[q2_odata]") {
+    {
+        ODataTestServer server;
+        server.ServeMetadata("/nsvc/ZSRV/$metadata", V4_METADATA);
+        server.OnPath("/nsvc/$metadata", CannedResponse::Json(R"({"error":"wrong parent"})", 500));
+
+        TestDatabase db;
+        auto &con = db.Con();
+        REQUIRE_FALSE(con.Query(ErplOdataLoadSql())->HasError());
+
+        auto res = con.Query("SELECT resource_type FROM odata_describe('" + server.Url("/nsvc/ZSRV/") + "')");
+        INFO((res->HasError() ? res->GetError() : std::string()));
+        REQUIRE_FALSE(res->HasError());
+        REQUIRE(res->RowCount() == 1);
+        REQUIRE(duckdb_compat::ResultValue(*res, 0, 0).GetValue<std::string>() == "service");
+        REQUIRE(server.RequestsFor("/nsvc/ZSRV/$metadata").size() == 1);
+        REQUIRE(server.RequestsFor("/nsvc/$metadata").empty());
+    }
+
+    for (const int status : {401, 403}) {
+        INFO("HTTP " << status);
+        ODataTestServer server;
+        const std::string prefix = "/nsvc" + std::to_string(status);
+        server.OnPath(prefix + "/ZSRV/$metadata", CannedResponse::Json(R"({"error":"denied"})", status));
+        server.OnPath(prefix + "/$metadata", CannedResponse::Json(R"({"error":"should not hit parent"})", 500));
+
+        TestDatabase db;
+        auto &con = db.Con();
+        REQUIRE_FALSE(con.Query(ErplOdataLoadSql())->HasError());
+
+        auto res = con.Query("SELECT * FROM odata_describe('" + server.Url(prefix + "/ZSRV/") + "')");
+        REQUIRE(res->HasError());
+        REQUIRE(server.RequestsFor(prefix + "/ZSRV/$metadata").size() == 1);
+        REQUIRE(server.RequestsFor(prefix + "/$metadata").empty());
+    }
+}
+
+TEST_CASE("Q2: collection navigation Orders(1)/Items gets $top=1 on probe and /walkup/Me/Items ignores walked-up metadata", "[q2_odata]") {
+    {
+        ODataTestServer server;
+        server.OnPath("/navprobe/Orders(1)/Items/$metadata", CannedResponse::Json("not found", 404));
+        server.OnPath("/navprobe/Orders(1)/$metadata", CannedResponse::Json("not found", 404));
+        server.OnPath("/navprobe/$metadata", CannedResponse::Json("not found", 404));
+        const std::string context = server.Url("/navprobe/$metadata") + "#Items";
+        server.OnPath("/navprobe/Orders(1)/Items",
+                      CannedResponse::Json(MakeV4Page(context, {R"({"NavCol":"ok"})"})));
+
+        TestDatabase db;
+        auto &con = db.Con();
+        REQUIRE_FALSE(con.Query(ErplOdataLoadSql())->HasError());
+
+        auto res = con.Query("SELECT NavCol FROM odata_read('" + server.Url("/navprobe/Orders(1)/Items") + "')");
+        INFO((res->HasError() ? res->GetError() : std::string()));
+        REQUIRE_FALSE(res->HasError());
+        REQUIRE(res->RowCount() == 1);
+        REQUIRE(duckdb_compat::ResultValue(*res, 0, 0).GetValue<std::string>() == "ok");
+
+        const auto reqs = server.RequestsFor("/navprobe/Orders(1)/Items");
+        REQUIRE_FALSE(reqs.empty());
+        REQUIRE(reqs[0].DecodedQueryParam("$top") == "1");
+    }
+
+    {
+        ODataTestServer server;
+        server.ServeMetadata("/walkup/$metadata", V4_METADATA);
+        server.OnPath("/walkup/Me/$metadata", CannedResponse::Json("not found", 404));
+        const std::string context = server.Url("/walkup/$metadata") + "#Me/Items";
+        server.OnPath("/walkup/Me/Items",
+                      CannedResponse::Json(MakeV4Page(context, {R"({"ProfileKey":"me"})"})));
+
+        TestDatabase db;
+        auto &con = db.Con();
+        REQUIRE_FALSE(con.Query(ErplOdataLoadSql())->HasError());
+
+        auto res = con.Query("SELECT ProfileKey FROM odata_read('" + server.Url("/walkup/Me/Items") + "')");
+        INFO((res->HasError() ? res->GetError() : std::string()));
+        REQUIRE_FALSE(res->HasError());
+        REQUIRE(res->RowCount() == 1);
+        REQUIRE(duckdb_compat::ResultValue(*res, 0, 0).GetValue<std::string>() == "me");
+    }
+}
+
+TEST_CASE("Q2: RedactUrlQueryForMessage covers hyphenated/extended keys and metadata failure redacts/truncates", "[q2_odata]") {
+    const auto r1 = erpl_web::RedactUrlQueryForMessage(
+        "https://host/svc/Items?api-key=K1&subscription-key=K2&ok=1");
+    REQUIRE(r1.find("K1") == std::string::npos);
+    REQUIRE(r1.find("K2") == std::string::npos);
+    REQUIRE(r1.find("ok=1") != std::string::npos);
+
+    const auto r2 = erpl_web::RedactUrlQueryForMessage(
+        "https://host/svc/Items?access-token=K3&client-secret=K4&ok=1");
+    REQUIRE(r2.find("K3") == std::string::npos);
+    REQUIRE(r2.find("K4") == std::string::npos);
+    REQUIRE(r2.find("ok=1") != std::string::npos);
+
+    const auto r3 = erpl_web::RedactUrlQueryForMessage(
+        "https://host/svc/Items?Key=K5&SAS=K6&credential=K7&ok=1");
+    REQUIRE(r3.find("K5") == std::string::npos);
+    REQUIRE(r3.find("K6") == std::string::npos);
+    REQUIRE(r3.find("K7") == std::string::npos);
+    REQUIRE(r3.find("ok=1") != std::string::npos);
+
+    ODataTestServer server;
+    std::string big_body = R"({"access_token":"SUPERSECRETTOKEN","pad":")" + std::string(5000, 'x') + R"("})";
+    server.OnPath("/metaerr/$metadata", CannedResponse::Json(big_body, 500));
+
+    erpl_odata::HttpParams params;
+    params.url_encode = false;
+    auto http = std::make_shared<erpl_odata::HttpSender>(params);
+    ODataEntitySetClient client(http, erpl_odata::HttpUrl(server.Url("/metaerr/Items?subscription-key=SUBSEC99")));
+
+    std::string err_msg;
+    try {
+        (void)client.GetMetadata();
+    } catch (const std::exception &e) {
+        err_msg = e.what();
+    }
+    REQUIRE(err_msg.find("HTTP 500") != std::string::npos);
+    REQUIRE(err_msg.find("SUBSEC99") == std::string::npos);
+    REQUIRE(err_msg.find("SUPERSECRETTOKEN") == std::string::npos);
+    REQUIRE(err_msg.size() < 4000);
+}
+
+TEST_CASE("Q2: Edm.Int64 non-fast-path decoder preserves values outside INT32 range", "[q2_odata]") {
+    static const char *const V4_COMPLEX_INT64_META = R"(<?xml version="1.0" encoding="utf-8"?>
+<edmx:Edmx Version="4.0" xmlns:edmx="http://docs.oasis-open.org/odata/ns/edmx">
+<edmx:DataServices><Schema Namespace="Test" xmlns="http://docs.oasis-open.org/odata/ns/edm">
+<ComplexType Name="Wrap">
+  <Property Name="Big" Type="Edm.Int64"/>
+</ComplexType>
+<EntityType Name="Item">
+  <Key><PropertyRef Name="Id"/></Key>
+  <Property Name="Id" Type="Edm.Int32" Nullable="false"/>
+  <Property Name="Box" Type="Test.Wrap"/>
+</EntityType>
+<EntityContainer Name="Container">
+  <EntitySet Name="Items" EntityType="Test.Item"/>
+</EntityContainer>
+</Schema></edmx:DataServices></edmx:Edmx>)";
+
+    ODataTestServer server;
+    const std::string context = server.Url("/i64/$metadata") + "#Items";
+    server.ServeMetadata("/i64/$metadata", V4_COMPLEX_INT64_META);
+    server.OnPath("/i64/Items", CannedResponse::Json(MakeV4Page(context, {
+        R"({"Id":1,"Box":{"Big":5000000000}})",
+        R"({"Id":2,"Box":{"Big":-5000000000}})"
+    })));
+
+    TestDatabase db;
+    auto &con = db.Con();
+    REQUIRE_FALSE(con.Query(ErplOdataLoadSql())->HasError());
+
+    auto res = con.Query("SELECT Box.Big FROM odata_read('" + server.Url("/i64/Items") + "') ORDER BY Id");
+    INFO((res->HasError() ? res->GetError() : std::string()));
+    REQUIRE_FALSE(res->HasError());
+    REQUIRE(res->RowCount() == 2);
+    REQUIRE(duckdb_compat::ResultValue(*res, 0, 0).GetValue<int64_t>() == 5000000000LL);
+    REQUIRE(duckdb_compat::ResultValue(*res, 0, 1).GetValue<int64_t>() == -5000000000LL);
+}

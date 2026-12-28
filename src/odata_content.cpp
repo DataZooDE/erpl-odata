@@ -660,8 +660,8 @@ duckdb::Value ODataJsonContentMixin::DeserializeJsonSignedInt64(yyjson_val* json
         return duckdb::Value(); // Return SQL NULL value
     }
     
-    if (yyjson_is_int(json_value)) {
-        return duckdb::Value::BIGINT(yyjson_get_int(json_value));
+    if (yyjson_is_sint(json_value)) {
+        return duckdb::Value::BIGINT(yyjson_get_sint(json_value));
     } else if (yyjson_is_uint(json_value)) {
         uint64_t val = yyjson_get_uint(json_value);
         if (val <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {

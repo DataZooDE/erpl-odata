@@ -996,7 +996,13 @@ std::string ODataPredicatePushdownHelper::TranslateFilterStrict(const duckdb::Ta
             for (const auto &child : conj.child_filters) {
                 bool child_complete = true;
                 auto child_filter = TranslateFilterStrict(*child, column_name, child_complete);
-                if (!child_complete || child_filter.empty()) {
+                if (!child_complete) {
+                    // Record incompleteness so $top is withheld, but DO NOT discard a
+                    // non-empty required predicate inside the disjunction (e.g.
+                    // OR(AND(required, optional_bloom), required)).
+                    complete = false;
+                }
+                if (child_filter.empty()) {
                     complete = false;
                     result = "";
                     translated.clear();

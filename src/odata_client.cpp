@@ -897,8 +897,11 @@ ODataClientFactory::ProbeResult ODataClientFactory::ProbeUrlInternal(
 
     const auto req_path = request_url.Path();
     const bool path_ends_slash = !req_path.empty() && req_path.back() == '/';
-    const bool looks_like_keyed_entity = (req_path.find('(') != std::string::npos &&
-                                          (req_path.size() < 4 || req_path.substr(req_path.size() - 4) != "/Set"));
+    // Inspect ONLY the last path segment for '(' so collection navigation paths such as
+    // Orders(1)/Items still receive $top=1 during schema fallback probing.
+    const auto last_slash_pos = req_path.find_last_of('/');
+    const auto last_seg = (last_slash_pos == std::string::npos) ? req_path : req_path.substr(last_slash_pos + 1);
+    const bool looks_like_keyed_entity = (last_seg.find('(') != std::string::npos);
     bool injected_here = false;
     if (inject_top_one && !path_ends_slash && !looks_like_keyed_entity) {
         const auto q = request_url.Query();
@@ -954,30 +957,31 @@ ODataClientFactory::ProbeResult ODataClientFactory::ProbeUrlInternal(
     if (http_response == nullptr || http_response->Code() != 200) {
         std::stringstream ss;
         int status_code = http_response ? http_response->Code() : 0;
+        const std::string safe_url = RedactUrlQueryForMessage(url);
 
         switch (status_code) {
             case 0:
-                ss << "Failed to connect to OData service at: " << url
+                ss << "Failed to connect to OData service at: " << safe_url
                    << " (Connection failed - check if the server is running and accessible)";
                 break;
             case 401:
-                ss << "Authentication failed for OData service at: " << url
+                ss << "Authentication failed for OData service at: " << safe_url
                    << " (HTTP 401 - check your credentials in the secret)";
                 break;
             case 403:
-                ss << "Access forbidden to OData service at: " << url
+                ss << "Access forbidden to OData service at: " << safe_url
                    << " (HTTP 403 - check if your user has permission to access this service)";
                 break;
             case 404:
-                ss << "OData service not found at: " << url
+                ss << "OData service not found at: " << safe_url
                    << " (HTTP 404 - check if the URL path is correct, especially the entity set name)";
                 break;
             case 500:
-                ss << "Internal server error from OData service at: " << url
+                ss << "Internal server error from OData service at: " << safe_url
                    << " (HTTP 500 - the SAP system encountered an error)";
                 break;
             default:
-                ss << "Failed to access OData service at: " << url
+                ss << "Failed to access OData service at: " << safe_url
                    << " (HTTP " << status_code << " - unexpected server response)";
                 break;
         }
