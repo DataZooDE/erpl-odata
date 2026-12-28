@@ -144,44 +144,201 @@ SchemaInfo ODataReadBindData::PrepareSchemaInfo() {
     return info;
 }
 
+void ODataReadBindData::ClearActivePageStream() {
+    active_page_response_.reset();
+    active_page_json_.reset();
+    active_page_iter_ = {};
+    active_page_row_cursor_ = 0;
+    active_page_row_count_ = 0;
+    active_page_has_next_ = false;
+    active_page_streaming_ = false;
+}
+
+bool ODataReadBindData::TryAdoptPageForStreaming(std::shared_ptr<ODataEntitySetResponse> response) {
+    if (!response) {
+        return false;
+    }
+    auto content_base = response->Content();
+    auto json_content = std::dynamic_pointer_cast<ODataEntitySetJsonContent>(content_base);
+    if (!json_content) {
+        return false;
+    }
+    yyjson_arr_iter iter{};
+    size_t row_count = 0;
+    const bool has_rows = json_content->BeginRowStream(iter, row_count);
+    active_page_response_ = response;
+    active_page_json_ = std::move(json_content);
+    active_page_iter_ = iter;
+    active_page_row_cursor_ = 0;
+    active_page_row_count_ = has_rows ? row_count : 0;
+    active_page_has_next_ = response->NextUrl().has_value();
+    active_page_streaming_ = true;
+    row_buffer->SetHasNextPage(active_page_has_next_);
+    return true;
+}
+
+void ODataReadBindData::PrepareStreamColumnMetadata(const SchemaInfo &schema_info) {
+    if (stream_meta_ready_) {
+        return;
+    }
+    stream_col_names_.clear();
+    stream_col_types_.clear();
+    stream_col_is_expanded_.clear();
+    stream_col_expand_index_.clear();
+    stream_has_expanded_cols_ = false;
+
+    const size_t total_schema_cols = schema_info.all_result_names.size();
+    const size_t expand_count = (schema_info.has_expand && data_extractor)
+                                    ? data_extractor->GetExpandedDataSchema().size()
+                                    : 0;
+    const size_t base_end = (total_schema_cols >= expand_count) ? (total_schema_cols - expand_count) : total_schema_cols;
+
+    const size_t num_data_slots = activated_to_original_mapping.size();
+    const size_t out_slots = output_column_is_row_id.empty() ? num_data_slots : output_column_is_row_id.size();
+    stream_col_names_.resize(out_slots);
+    stream_col_types_.resize(out_slots, duckdb::LogicalType(duckdb::LogicalTypeId::VARCHAR));
+    stream_col_is_expanded_.resize(out_slots, false);
+    stream_col_expand_index_.resize(out_slots, 0);
+
+    size_t data_slot = 0;
+    for (size_t j = 0; j < out_slots; ++j) {
+        if (j < output_column_is_row_id.size() && output_column_is_row_id[j]) {
+            continue;
+        }
+        const duckdb::idx_t orig_idx = GetOriginalColumnIndex(data_slot++);
+        if (orig_idx >= total_schema_cols) {
+            continue;
+        }
+        stream_col_names_[j] = schema_info.all_result_names[orig_idx];
+        stream_col_types_[j] = schema_info.all_result_types[orig_idx];
+        if (expand_count > 0 && orig_idx >= base_end) {
+            stream_col_is_expanded_[j] = true;
+            stream_col_expand_index_[j] = orig_idx - base_end;
+            stream_has_expanded_cols_ = true;
+        }
+    }
+    stream_meta_ready_ = true;
+}
+
+idx_t ODataReadBindData::EmitStreamingRowsToOutput(duckdb::DataChunk &output, const SchemaInfo &schema_info) {
+    if (!active_page_streaming_ || !active_page_json_) {
+        return 0;
+    }
+    if (output_column_is_row_id.empty()) {
+        // Fallback when ActivateColumns wasn't called directly (e.g., unit tests).
+        const idx_t col_count = output.ColumnCount();
+        std::vector<std::string> names_local(col_count);
+        std::vector<duckdb::LogicalType> types_local(col_count, duckdb::LogicalTypeId::VARCHAR);
+        std::vector<bool> row_id_local(col_count, false);
+        std::vector<bool> expanded_local(col_count, false);
+        for (idx_t j = 0; j < col_count; ++j) {
+            const auto orig = GetOriginalColumnIndex(j);
+            if (orig < schema_info.all_result_names.size()) {
+                names_local[j] = schema_info.all_result_names[orig];
+                types_local[j] = schema_info.all_result_types[orig];
+            }
+        }
+        const idx_t emitted = active_page_json_->StreamRowsIntoChunk(
+            output, names_local, types_local, row_id_local, expanded_local,
+            active_page_iter_, active_page_row_cursor_, active_page_row_count_,
+            emitted_row_index_, conversion_failure_log.get(), STANDARD_VECTOR_SIZE);
+        emitted_row_index_ += emitted;
+        duckdb_compat::SetChildCardinality(output, emitted);
+        if (active_page_row_cursor_ >= active_page_row_count_) {
+            active_page_response_.reset();
+            active_page_json_.reset();
+            active_page_streaming_ = false;
+        }
+        return emitted;
+    }
+
+    PrepareStreamColumnMetadata(schema_info);
+    const idx_t emitted = active_page_json_->StreamRowsIntoChunk(
+        output, stream_col_names_, stream_col_types_, output_column_is_row_id,
+        stream_col_is_expanded_, active_page_iter_, active_page_row_cursor_,
+        active_page_row_count_, emitted_row_index_, conversion_failure_log.get(),
+        STANDARD_VECTOR_SIZE);
+
+    if (stream_has_expanded_cols_ && data_extractor && emitted > 0) {
+        const auto &exp_schema = data_extractor->GetExpandedDataSchema();
+        for (idx_t r = 0; r < emitted; ++r) {
+            for (idx_t j = 0; j < output.ColumnCount(); ++j) {
+                if (j < stream_col_is_expanded_.size() && stream_col_is_expanded_[j]) {
+                    const size_t exp_idx = stream_col_expand_index_[j];
+                    if (exp_idx < exp_schema.size()) {
+                        auto val = data_extractor->ExtractExpandedDataForRow(
+                            static_cast<duckdb::idx_t>(emitted_row_index_ + r), exp_schema[exp_idx]);
+                        output.SetValue(j, r, val);
+                    }
+                }
+            }
+        }
+    }
+
+    emitted_row_index_ += emitted;
+    duckdb_compat::SetChildCardinality(output, emitted);
+
+    if (data_extractor && HasExpandedData()) {
+        data_extractor->ReleaseExpandedDataBefore(static_cast<duckdb::idx_t>(emitted_row_index_));
+    }
+
+    if (active_page_row_cursor_ >= active_page_row_count_) {
+        active_page_response_.reset();
+        active_page_json_.reset();
+        active_page_streaming_ = false;
+    }
+
+    return emitted;
+}
+
 void ODataReadBindData::FetchAdditionalPagesIfNeeded(
     duckdb::optional_ptr<duckdb::ClientContext> context,
     const SchemaInfo& schema_info) {
-    const idx_t target = STANDARD_VECTOR_SIZE;
-    idx_t pages_fetched = 0;
+    // Streaming path: fetch next page only when the current page has no remaining rows.
+    if (active_page_streaming_ && active_page_row_cursor_ < active_page_row_count_) {
+        return;
+    }
+    if (row_buffer->HasMoreRows()) {
+        const idx_t target = STANDARD_VECTOR_SIZE;
+        idx_t pages_fetched = 0;
+        while (row_buffer->Size() < target && row_buffer->HasNextPage()) {
+            if (context != nullptr && duckdb_compat::IsInterrupted(*context)) {
+                throw duckdb::InterruptException();
+            }
+            if (pages_fetched >= MAX_PAGES_PER_SCAN_CALL && row_buffer->Size() > 0) {
+                break;
+            }
+            auto next_response = odata_client->Get(true);
+            pages_fetched++;
+            if (!next_response) {
+                row_buffer->SetHasNextPage(false);
+                break;
+            }
+            ProcessPageResponse(next_response, schema_info);
+        }
+        return;
+    }
 
-    // Fetch additional pages until we have enough buffered rows to fill the
-    // vector or no more pages
-    while (row_buffer->Size() < target && row_buffer->HasNextPage()) {
-        // Ctrl-C and statement timeouts both arrive as an interrupt flag on the
-        // client context; a paging loop that never observes it is unstoppable.
+    // No buffered rows and no active stream rows: advance to the next page until we find
+    // a non-empty page or run out of pages (bounded by MAX_PAGES_PER_SCAN_CALL only once
+    // rows are present, matching the original contract).
+    while (!active_page_streaming_ && row_buffer->HasNextPage()) {
         if (context != nullptr && duckdb_compat::IsInterrupted(*context)) {
             ERPL_TRACE_INFO("ODATA_READ_BIND", "Interrupted while fetching additional pages");
             throw duckdb::InterruptException();
         }
-
-        // Only yield once there is something to emit: DuckDB ends a table scan
-        // on the first empty chunk, so breaking with an empty buffer would
-        // silently truncate the result. A run of empty pages is bounded by the
-        // interrupt check above and by the client's page ceiling instead.
-        if (pages_fetched >= MAX_PAGES_PER_SCAN_CALL && row_buffer->Size() > 0) {
-            ERPL_TRACE_DEBUG(
-                "ODATA_READ_BIND",
-                duckdb::StringUtil::Format(
-                    "Reached the per-scan-call page cap of %llu; emitting a short vector and "
-                    "resuming on the next call",
-                    (unsigned long long)MAX_PAGES_PER_SCAN_CALL));
-            break;
-        }
-
         auto next_response = odata_client->Get(true);
-        pages_fetched++;
         if (!next_response) {
+            active_page_has_next_ = false;
             row_buffer->SetHasNextPage(false);
             break;
         }
-        
         ProcessPageResponse(next_response, schema_info);
+        if (active_page_streaming_ && active_page_row_cursor_ >= active_page_row_count_) {
+            active_page_response_.reset();
+            active_page_json_.reset();
+            active_page_streaming_ = false;
+        }
     }
 }
 
@@ -203,7 +360,7 @@ void ODataReadBindData::ProcessPageResponse(
         try {
             ERPL_TRACE_DEBUG("ODATA_READ_BIND",
                            "Extracting expanded data from subsequent page");
-            data_extractor->ExtractExpandedDataFromResponse(response->RawContent());
+            data_extractor->ExtractExpandedDataFromResponse(response->RawBytes());
         } catch (const StrictTypingViolation &) {
             // strict_typing must fail the query, not be downgraded to a warning.
             throw;
@@ -215,7 +372,14 @@ void ODataReadBindData::ProcessPageResponse(
         }
     }
 
-    // Buffer full rows using full schema to keep indices stable
+    // Stream directly from the single parsed yyjson_doc into DuckDB vectors (zero Value matrix).
+    if (!service_root_mode_ && TryAdoptPageForStreaming(response)) {
+        // Release raw JSON string now that yyjson_doc (and expand extraction) are done.
+        response->ReleaseRawContent();
+        return;
+    }
+
+    // Buffer full rows using full schema to keep indices stable (non-JSON fallback)
     auto column_names = schema_info.all_result_names;
     auto column_types = schema_info.all_result_types;
     response->Content()->SetConversionFailureLog(conversion_failure_log);
@@ -223,12 +387,6 @@ void ODataReadBindData::ProcessPageResponse(
     const auto row_count = page_rows.size();
     row_buffer->AddRows(std::move(page_rows));
     row_buffer->SetHasNextPage(response->NextUrl().has_value());
-    // Deliberately no IncrementRowsFetched here. Progress counts rows HANDED TO DuckDB,
-    // and UpdateProgressTracking already counts them as they are emitted. Counting them
-    // again on arrival double-counted every page after the first - the first page is
-    // buffered by BufferFirstPageFromResponse, which never incremented - so progress
-    // saturated at a clamped 100% while barely two thirds of the rows had been delivered.
-    // See GitHub #160.
     (void)row_count;
 }
 
@@ -395,7 +553,9 @@ unsigned int ODataReadBindData::FetchNextResultInternal(
     auto schema_info = PrepareSchemaInfo();
     FetchAdditionalPagesIfNeeded(context, schema_info);
 
-    idx_t rows_emitted = EmitRowsToOutput(output, schema_info);
+    idx_t rows_emitted = (active_page_streaming_ && active_page_row_cursor_ < active_page_row_count_)
+                             ? EmitStreamingRowsToOutput(output, schema_info)
+                             : EmitRowsToOutput(output, schema_info);
     UpdateProgressTracking(rows_emitted);
     
     return rows_emitted;
@@ -406,12 +566,15 @@ bool ODataReadBindData::HasMoreResults() {
     if (row_buffer->HasMoreRows()) {
         return true;
     }
+    if (active_page_streaming_ && active_page_row_cursor_ < active_page_row_count_) {
+        return true;
+    }
     // If first page hasn't been cached yet, we need to deliver it
     if (!first_page_cached_) {
         return true;
     }
     // Otherwise, only if server indicated a next page
-    return row_buffer->HasNextPage();
+    return active_page_has_next_ || row_buffer->HasNextPage();
 }
 
 duckdb::unique_ptr<ODataReadBindData> ODataReadBindData::CloneForScan() const {
@@ -491,6 +654,8 @@ duckdb::unique_ptr<ODataReadBindData> ODataReadBindData::CloneForScan() const {
   clone->input_parameters = input_parameters;
   clone->expand_clause = expand_clause;
   clone->has_expanded_data = has_expanded_data;
+  clone->pushed_limit_ = pushed_limit_;
+  clone->scan_column_ids_ = scan_column_ids_;
   clone->active_column_ids = active_column_ids;
   clone->activated_to_original_mapping = activated_to_original_mapping;
 
@@ -515,15 +680,26 @@ duckdb::unique_ptr<ODataReadBindData> ODataReadBindData::CloneForScan() const {
     clone->BindPredicateColumnResolver();
   }
 
-  // Carry rows buffered during bind. The ODP path hands a pre-fetched first
-  // page in via FromEntitySetClient and the service-root path pre-buffers its
-  // synthetic rows; dropping those here would make every execution re-issue a
-  // bare GET (which SAP ODP answers with the entire dataset).
-  if (row_buffer && clone->row_buffer) {
-    clone->row_buffer->AddRows(row_buffer->CopyRows());
-    clone->row_buffer->SetHasNextPage(row_buffer->HasNextPage());
+  // Avoid deep-copying buffered duckdb::Value matrices for entity-set scans: when
+  // first_page_response_ is present (fallback bind path), each clone streams directly
+  // from the shared immutable yyjson_doc with its own cursor! Service-root mode keeps
+  // its tiny synthetic row list.
+  if (service_root_mode_) {
+    if (row_buffer && clone->row_buffer) {
+      clone->row_buffer->AddRows(row_buffer->CopyRows());
+      clone->row_buffer->SetHasNextPage(row_buffer->HasNextPage());
+    }
+    clone->first_page_cached_ = first_page_cached_;
+  } else if (first_page_response_ != nullptr && first_page_cached_) {
+    clone->TryAdoptPageForStreaming(first_page_response_);
+    clone->first_page_cached_ = true;
+  } else {
+    if (row_buffer && clone->row_buffer) {
+      clone->row_buffer->AddRows(row_buffer->CopyRows());
+      clone->row_buffer->SetHasNextPage(row_buffer->HasNextPage());
+    }
+    clone->first_page_cached_ = first_page_cached_;
   }
-  clone->first_page_cached_ = first_page_cached_;
 
   ERPL_TRACE_DEBUG(
       "ODATA_READ_BIND",
@@ -612,7 +788,7 @@ void ODataReadBindData::BufferFirstPageFromResponse(
         try {
             ERPL_TRACE_DEBUG("ODATA_READ_BIND",
                              "Extracting expanded data from buffered first page");
-            data_extractor->ExtractExpandedDataFromResponse(response->RawContent());
+            data_extractor->ExtractExpandedDataFromResponse(response->RawBytes());
         } catch (const StrictTypingViolation &) {
             // strict_typing must fail the query, not be downgraded to a warning.
             throw;
@@ -637,7 +813,19 @@ void ODataReadBindData::BufferFirstPageFromResponse(
         }
     }
 
-    // Buffer full schema rows to keep indices stable across projections
+    // Stream directly from the parsed yyjson_doc when possible (zero 44-col Value matrix).
+    if (!service_root_mode_ && TryAdoptPageForStreaming(response)) {
+        // Keep raw content if bind might still re-extract expanded data later; release
+        // once expand extraction has already run or no expand is possible.
+        if (first_page_response_.get() != response.get()) {
+            response->ReleaseRawContent();
+        }
+        first_page_cached_ = true;
+        first_page_expand_extracted_ = true;
+        return;
+    }
+
+    // Buffer full schema rows to keep indices stable across projections (non-JSON fallback)
     auto all_result_names_local = GetResultNames(true);
     auto all_result_types_local = GetResultTypes(true);
 
@@ -695,7 +883,8 @@ ODataReadTableInitGlobalState(ClientContext &context,
   // statement (and a self-join of one odata_read call) work (GitHub #75).
   auto scan_state = bind_data.CloneForScan();
 
-  scan_state->ActivateColumns(input.column_ids);
+  scan_state->ActivateColumns(input.column_ids, input.projection_ids,
+                              input.CanRemoveFilterColumns());
   scan_state->AddFilters(input.filters);
   scan_state->UpdateUrlFromPredicatePushdown();
   // Prefetch first page after URL is finalized so progress can show early and

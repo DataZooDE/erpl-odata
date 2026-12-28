@@ -228,48 +228,110 @@ static unique_ptr<FunctionData> ODataDescribeBind(
     PostHogTelemetry::Instance().RecordFunctionCall("odata_describe");
     ERPL_TRACE_INFO("ODATA_DESCRIBE_BIND", "Starting OData describe bind");
 
-    // Reuse authentication handling from ODataReadBind
     auto auth_params = AuthParamsFromDescribeInput(context, input);
-    
-    // Get URL argument
     auto url = input.inputs[0].GetValue<string>();
     ERPL_TRACE_INFO("ODATA_DESCRIBE_BIND", "Describing URL: " + url);
-    
-    // Reuse probe logic from ODataClientFactory
-    auto probe_result = ODataClientFactory::ProbeUrl(url, auth_params);
-    
+
     auto bind_data = make_uniq<ODataDescribeBindData>();
     bind_data->url = url;
     bind_data->auth_params = auth_params;
-    
-    // Create appropriate client based on probe result
-    if (probe_result.is_service_root) {
-        bind_data->resource_type = "service";
-        bind_data->service_client = ODataClientFactory::CreateServiceClient(probe_result);
-        ERPL_TRACE_INFO("ODATA_DESCRIBE_BIND", "Detected service root");
-    } else {
-        bind_data->resource_type = "entity_set";
-        bind_data->entity_client = ODataClientFactory::CreateEntitySetClient(probe_result);
-        
-        // Extract entity set name from URL
-        HttpUrl parsed_url(url);
+
+    auto extract_entity_set_name = [](const std::string &raw_url) -> std::string {
+        HttpUrl parsed_url(raw_url);
         auto path = parsed_url.Path();
-        auto last_slash = path.find_last_of('/');
-        if (last_slash != std::string::npos) {
-            auto entity_set_part = path.substr(last_slash + 1);
-            // Remove any query parameters
-            auto query_pos = entity_set_part.find('?');
-            if (query_pos != std::string::npos) {
-                entity_set_part = entity_set_part.substr(0, query_pos);
-            }
-            // Remove any parentheses (for specific entity access)
-            auto paren_pos = entity_set_part.find('(');
-            if (paren_pos != std::string::npos) {
-                entity_set_part = entity_set_part.substr(0, paren_pos);
-            }
-            bind_data->entity_set_name = entity_set_part;
+        if (!path.empty() && path.back() == '/') {
+            return {};
         }
-        ERPL_TRACE_INFO("ODATA_DESCRIBE_BIND", "Detected entity set: " + bind_data->entity_set_name);
+        auto last_slash = path.find_last_of('/');
+        if (last_slash == std::string::npos) {
+            return {};
+        }
+        auto entity_set_part = path.substr(last_slash + 1);
+        auto query_pos = entity_set_part.find('?');
+        if (query_pos != std::string::npos) {
+            entity_set_part = entity_set_part.substr(0, query_pos);
+        }
+        auto paren_pos = entity_set_part.find('(');
+        if (paren_pos != std::string::npos) {
+            entity_set_part = entity_set_part.substr(0, paren_pos);
+        }
+        return entity_set_part;
+    };
+
+    const bool is_obvious_service_root = ODataReadBindData::LooksLikeServiceRootUrl(url) ||
+                                         (!HttpUrl(url).Path().empty() && HttpUrl(url).Path().back() == '/');
+    const bool is_datasphere = ODataReadBindData::IsDatasphereUrl(url);
+
+    // Fetch schema from cached $metadata first instead of downloading an unbounded data page.
+    bool resolved = false;
+    if (!is_datasphere) {
+        try {
+            HttpUrl normalized_url = ODataClientFactory::NormalizeUrl(url);
+            HttpParams http_params;
+            http_params.url_encode = false;
+            auto http_client = std::make_shared<HttpSender>(http_params);
+
+            if (is_obvious_service_root) {
+                auto svc_client = std::make_shared<ODataServiceClient>(http_client, normalized_url, auth_params);
+                auto meta_url_str = normalized_url.ToString();
+                auto qpos = meta_url_str.find('?');
+                if (qpos != std::string::npos) {
+                    meta_url_str = meta_url_str.substr(0, qpos);
+                }
+                if (!meta_url_str.empty() && meta_url_str.back() != '/') {
+                    meta_url_str += "/";
+                }
+                meta_url_str += "$metadata";
+                svc_client->SetMetadataContextUrl(meta_url_str);
+                auto edmx = svc_client->GetMetadata();
+                svc_client->SetODataVersionDirectly(edmx.GetVersion());
+                bind_data->resource_type = "service";
+                bind_data->service_client = std::move(svc_client);
+                resolved = true;
+                ERPL_TRACE_INFO("ODATA_DESCRIBE_BIND", "Resolved service root from $metadata");
+            } else {
+                const auto candidate_name = extract_entity_set_name(url);
+                auto entity_client = std::make_shared<ODataEntitySetClient>(http_client, normalized_url, auth_params);
+                auto edmx = entity_client->GetMetadata();
+                entity_client->SetODataVersionDirectly(edmx.GetVersion());
+                if (!candidate_name.empty()) {
+                    const auto sets = edmx.FindEntitySets();
+                    for (const auto &es : sets) {
+                        if (es.name == candidate_name) {
+                            bind_data->resource_type = "entity_set";
+                            bind_data->entity_set_name = candidate_name;
+                            bind_data->entity_client = std::move(entity_client);
+                            resolved = true;
+                            ERPL_TRACE_INFO("ODATA_DESCRIBE_BIND", "Resolved entity set from $metadata: " + candidate_name);
+                            break;
+                        }
+                    }
+                }
+            }
+        } catch (const std::exception &e) {
+            const auto msg = erpl_odata::ReasonOf(e);
+            // Never trigger a second logon attempt after 401/403.
+            if (msg.find("HTTP 401") != std::string::npos || msg.find("HTTP 403") != std::string::npos) {
+                throw;
+            }
+            ERPL_TRACE_WARN("ODATA_DESCRIBE_BIND", "$metadata-first describe unavailable, falling back to $top=1 probe: " + msg);
+        }
+    }
+
+    if (!resolved) {
+        bool injected_top_one = false;
+        auto probe_result = ODataClientFactory::ProbeUrlForSchema(url, auth_params, injected_top_one);
+
+        if (probe_result.is_service_root) {
+            bind_data->resource_type = "service";
+            bind_data->service_client = ODataClientFactory::CreateServiceClient(probe_result);
+            ERPL_TRACE_INFO("ODATA_DESCRIBE_BIND", "Detected service root");
+        } else {
+            bind_data->resource_type = "entity_set";
+            bind_data->entity_client = ODataClientFactory::CreateEntitySetClient(probe_result);
+            bind_data->entity_set_name = extract_entity_set_name(url);
+            ERPL_TRACE_INFO("ODATA_DESCRIBE_BIND", "Detected entity set: " + bind_data->entity_set_name);
+        }
     }
     
     // Define output schema

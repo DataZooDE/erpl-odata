@@ -762,4 +762,14 @@ std::string HttpResponse::Content() const {
     return conv.convert(content);
 }
 
+std::string HttpResponse::TakeUtf8Content() {
+    auto conv = CharsetConverter(content_type);
+    if (!conv.needsConversion()) {
+        return std::move(content);
+    }
+    std::string converted = conv.convert(content);
+    ReleaseContent();
+    return converted;
+}
+
 } // namespace erpl_odata

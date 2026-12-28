@@ -6,6 +6,7 @@
 #include "yyjson.hpp"
 
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 
@@ -72,6 +73,7 @@ public:
     static bool IsJsonContentType(const std::string& content_type);
 
     ODataJsonContentMixin(const std::string& content);
+    explicit ODataJsonContentMixin(std::shared_ptr<yyjson_doc> parsed_doc);
 
     // OData version support
     void SetODataVersion(ODataVersion version) { odata_version = version; }
@@ -85,6 +87,9 @@ public:
     //! "DataServiceVersion" (v2/v3). Version suffixes such as SAP's "4.0;NetFx" are tolerated.
     //! Returns UNKNOWN when no such header is present or the value is not understood.
     static ODataVersion DetectODataVersionFromHeaders(const HeaderMap& headers);
+
+    //! Detects the version from an already-parsed JSON root; returns UNKNOWN if inconclusive.
+    static ODataVersion DetectODataVersionFromRoot(yyjson_val *root);
 
     //! Payload sniffing, honest about failure: returns UNKNOWN when the body carries no
     //! discriminator (empty body, non-JSON body, or an error payload), instead of guessing V4.
@@ -180,6 +185,8 @@ protected:
 class ODataEntitySetJsonContent : public ODataEntitySetContent, public ODataJsonContentMixin {
 public:
     ODataEntitySetJsonContent(const std::string& content);
+    ODataEntitySetJsonContent(const std::string& content, ODataVersion known_version);
+    ODataEntitySetJsonContent(std::shared_ptr<yyjson_doc> parsed_doc, ODataVersion known_version);
     virtual ~ODataEntitySetJsonContent() = default;
 
     std::string MetadataContextUrl() override;
@@ -189,11 +196,33 @@ public:
     std::vector<std::vector<duckdb::Value>> ToRows(std::vector<std::string> &column_names, 
                                                    std::vector<duckdb::LogicalType> &column_types) override;
 
+    //! Prepare a zero-copy O(1) streaming cursor over the page's row array.
+    //! Returns false if the page contains no row array (throwing on an OData error document,
+    //! or returning false quietly when a next link is present for an empty page).
+    bool BeginRowStream(yyjson_arr_iter &iter, size_t &total_rows);
+
+    //! Stream up to `max_rows` directly from the parsed JSON array into `output`, parsing only
+    //! the projected output columns and avoiding intermediate duckdb::Value row matrices.
+    idx_t StreamRowsIntoChunk(duckdb::DataChunk &output,
+                              const std::vector<std::string> &output_col_names,
+                              const std::vector<duckdb::LogicalType> &output_col_types,
+                              const std::vector<bool> &output_is_row_id,
+                              const std::vector<bool> &output_is_expanded,
+                              yyjson_arr_iter &iter,
+                              size_t &row_cursor,
+                              size_t total_rows,
+                              size_t emitted_row_base,
+                              ConversionFailureLog *failure_log,
+                              idx_t max_rows);
+
     std::optional<uint64_t> TotalCount() override;
 
     void SetConversionFailureLog(std::shared_ptr<ConversionFailureLog> log) override {
         conversion_failure_log = std::move(log);
     }
+
+private:
+    std::mutex fallback_decode_mutex_;
 };
 
 class ODataServiceJsonContent : public ODataServiceContent, public ODataJsonContentMixin {

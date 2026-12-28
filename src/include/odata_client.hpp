@@ -9,6 +9,7 @@
 #include <thread>
 #include <type_traits>
 
+#include "charset_converter.hpp"
 #include "http_send.hpp"
 #include "odata_edm.hpp"
 #include "odata_content.hpp"
@@ -67,11 +68,16 @@ public:
 
         ERPL_TRACE_DEBUG("ODATA_RESPONSE", "Parsing HTTP response content");
         ERPL_TRACE_DEBUG("ODATA_RESPONSE", "Content type: " + http_response->ContentType());
-        ERPL_TRACE_DEBUG("ODATA_RESPONSE", "Content size: " + std::to_string(http_response->Content().length()) + " bytes");
-        
-        // For now, use default v4 version - the derived classes will override this
-        parsed_content = CreateODataContent(http_response->Content(), ODataVersion::V4);
-        
+        ERPL_TRACE_DEBUG("ODATA_RESPONSE", "Content size: " + std::to_string(http_response->RawBytes().length()) + " bytes");
+
+        erpl_odata::CharsetConverter conv(http_response->ContentType());
+        if (!conv.needsConversion()) {
+            parsed_content = CreateODataContent(http_response->RawBytes(), GetResponseODataVersion());
+        } else {
+            auto converted = conv.convert(http_response->RawBytes());
+            parsed_content = CreateODataContent(converted, GetResponseODataVersion());
+        }
+
         ERPL_TRACE_DEBUG("ODATA_RESPONSE", "Successfully parsed content");
         return parsed_content;
     }
@@ -80,6 +86,8 @@ protected:
     std::unique_ptr<HttpResponse> http_response;
     std::shared_ptr<TContent> parsed_content;
 
+    virtual ODataVersion GetResponseODataVersion() const { return ODataVersion::V4; }
+
 private:
     virtual std::shared_ptr<TContent> CreateODataContent(const std::string& content, ODataVersion odata_version) = 0;
 };
@@ -87,6 +95,9 @@ private:
 class ODataEntitySetResponse : public ODataResponse<ODataEntitySetContent> {
 public:
     ODataEntitySetResponse(std::unique_ptr<HttpResponse> http_response, ODataVersion odata_version = ODataVersion::V4);
+    ODataEntitySetResponse(std::unique_ptr<HttpResponse> http_response,
+                           std::shared_ptr<yyjson_doc> parsed_doc,
+                           ODataVersion odata_version);
     virtual ~ODataEntitySetResponse() = default; 
         
     std::string MetadataContextUrl();
@@ -97,8 +108,17 @@ public:
     
     // Expose raw response content for downstream processing (e.g., expand extraction)
     std::string RawContent() const { return http_response->Content(); }
+    //! Zero-copy access to the raw bytes when no charset conversion is needed.
+    const std::string &RawBytes() const { return http_response->RawBytes(); }
+    void ReleaseRawContent() {
+        if (http_response) {
+            http_response->ReleaseContent();
+        }
+    }
     
     ODataVersion GetODataVersion() const { return odata_version; }
+protected:
+    ODataVersion GetResponseODataVersion() const override { return odata_version; }
 private:
     std::shared_ptr<ODataEntitySetContent> CreateODataContent(const std::string& content, ODataVersion odata_version) override;
     
@@ -116,6 +136,8 @@ public:
     std::vector<ODataEntitySetReference> EntitySets();
     
     ODataVersion GetODataVersion() const { return odata_version; }
+protected:
+    ODataVersion GetResponseODataVersion() const override { return odata_version; }
 private:
     std::shared_ptr<ODataServiceContent> CreateODataContent(const std::string& content, ODataVersion odata_version) override;
     
@@ -204,10 +226,11 @@ public:
 
         auto content = metadata_response->Content();
         auto edmx = Edmx::FromXml(content);
-        
-        // Auto-detect version from metadata if not already set
+
+        // Auto-detect version straight from the EDMX we just parsed instead of calling
+        // DetectODataVersion() before caching (which missed EdmCache and fetched $metadata twice).
         if (odata_version == ODataVersion::UNKNOWN) {
-            DetectODataVersion();
+            odata_version = edmx.GetVersion();
         }
 
         EdmCache::GetInstance().Set(metadata_url, edmx);
@@ -359,8 +382,7 @@ protected:
             std::stringstream ss;
             ss << "Failed to get OData response from " << modified_url.ToString()
                << ": HTTP " << http_response->Code() << std::endl;
-            ss << "Content: " << std::endl << http_response->Content() << std::endl;
-            ss << cpptrace::generate_trace(0, 10).to_string() << std::endl;
+            ss << "Content: " << std::endl << http_response->Content();
             throw std::runtime_error(ss.str());
         }
 
@@ -693,6 +715,9 @@ public:
         ProbeResult() : version(ODataVersion::UNKNOWN), is_service_root(false), normalized_url("") {}
     };
     
+    // Normalize query parameters and ensure $format=json is present, with control-char guard.
+    static HttpUrl NormalizeUrl(const std::string& url);
+
     // Single probe to determine content type and version
     // max_page_size is taken here, not applied to the client afterwards, because the probe
     // response IS page one: FromProbeResult buffers it, and for an unprojected read the URL
@@ -700,17 +725,28 @@ public:
     // probe therefore missed the first page entirely (GitHub #185).
     static ProbeResult ProbeUrl(const std::string& url, std::shared_ptr<HttpAuthParams> auth_params,
                                 std::optional<uint32_t> max_page_size = std::nullopt);
+
+    // Lightweight schema/service-root probe: requests $top=1 when no $top is already set so
+    // fallback probing never downloads an entire page. Do NOT buffer the returned body as
+    // page one of a scan when $top=1 was injected.
+    static ProbeResult ProbeUrlForSchema(const std::string& url, std::shared_ptr<HttpAuthParams> auth_params,
+                                         bool &injected_top_one);
     
     // Create appropriate client based on probe result
     static std::shared_ptr<ODataEntitySetClient> CreateEntitySetClient(const ProbeResult& result);
     static std::shared_ptr<ODataServiceClient> CreateServiceClient(const ProbeResult& result);
     
 private:
+    static ProbeResult ProbeUrlInternal(const std::string& url, std::shared_ptr<HttpAuthParams> auth_params,
+                                        std::optional<uint32_t> max_page_size, bool inject_top_one,
+                                        bool *did_inject_top_one);
+
     // Helper to detect OData version from response
     static ODataVersion DetectVersionFromResponse(const std::string& content, const std::string& content_type);
     
     // Helper to detect if response is a service root document
     static bool IsServiceRootResponse(const std::string& content);
+    static bool IsServiceRootRoot(yyjson_val* root);
 };
 
 } // namespace erpl_web

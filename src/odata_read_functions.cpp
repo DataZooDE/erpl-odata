@@ -232,61 +232,225 @@ ODataReadBind(ClientContext &context, TableFunctionBindInput &input,
                       "Binding OData read function for URL: %s", url.c_str()));
 
   try {
-    // Read and validate max_page_size BEFORE probing. The probe response is page one -
-    // FromProbeResult buffers it - and for an unprojected read the URL never changes, so
-    // that buffer is never refetched. Applying the preference only afterwards left the
-    // first page at the service's default size (GitHub #185).
+    // Read and validate max_page_size BEFORE any network request (GitHub #185).
     std::optional<uint32_t> max_page_size;
     if (const auto *named_parameter = duckdb_compat::FindNamedParameter(input.named_parameters, "max_page_size")) {
       max_page_size = ValidateMaxPageSizeParameter((*named_parameter));
     }
 
-    // Single probe to determine content type and version
-    auto probe_result = ODataClientFactory::ProbeUrl(url, auth_params, max_page_size);
+    const auto url_expand_clause = ODataReadBindHelpers::ExtractExpandClauseFromUrl(url);
+    const auto *named_expand = duckdb_compat::FindNamedParameter(input.named_parameters, "expand");
+    const bool has_expand_request = !url_expand_clause.empty() ||
+                                    (named_expand != nullptr && !named_expand->IsNull() &&
+                                     !named_expand->GetValue<std::string>().empty());
 
-  // Create appropriate bind data based on probe result with fallback heuristic
-  duckdb::unique_ptr<ODataReadBindData> bind_data;
-  if (ODataReadBindData::LooksLikeServiceRootUrl(url)) {
-    ERPL_TRACE_INFO("ODATA_BIND", "Routing via service-root path based on URL heuristic");
-    bind_data = ODataReadBindData::FromServiceRoot(url, auth_params);
-  } else {
-    bind_data = ODataReadBindData::FromProbeResult(probe_result);
-  }
+    const bool is_obvious_service_root = ODataReadBindData::LooksLikeServiceRootUrl(url);
+    const bool is_datasphere = ODataReadBindData::IsDatasphereUrl(url);
+    HttpUrl parsed_raw_url(url);
+    const bool ends_with_slash = !parsed_raw_url.Path().empty() && parsed_raw_url.Path().back() == '/';
 
-  // Set return types and names based on content type
-  ODataReadBindHelpers::SetupSchemaFromProbeResult(
-      probe_result, bind_data.get(), return_types, names);
+    duckdb::unique_ptr<ODataReadBindData> bind_data;
+    bool is_service_root = false;
+    bool bound_from_metadata = false;
 
-  // A service root lists entity sets rather than reading one, and the block below - which
-  // is where max_page_size is applied to the client - is skipped for it. The preference
-  // still rides the probe request (it is passed to ProbeUrl above), but nothing would
-  // carry it onto any later request, so apply it here too rather than accepting the
-  // parameter and quietly ignoring it (GitHub #185).
-  if (probe_result.is_service_root && max_page_size.has_value() &&
-      bind_data->GetODataClient() != nullptr) {
-    bind_data->GetODataClient()->SetMaxPageSize(max_page_size.value());
-  }
-
-  // Handle named parameters and URL expand clause (only for entity-set mode)
-  if (!probe_result.is_service_root) {
-    // Process named parameters (top, skip, expand)
-    ODataReadBindHelpers::ProcessNamedParameters(bind_data.get(), input);
-
-    // Process expand clause from URL if present
-    auto url_expand_clause =
-        ODataReadBindHelpers::ExtractExpandClauseFromUrl(url);
-    if (!url_expand_clause.empty()) {
-      ERPL_TRACE_DEBUG("ODATA_BIND",
-                       std::string("Processing expand clause from URL: ") +
-                           url_expand_clause);
-      ODataReadBindHelpers::ProcessExpandClause(bind_data.get(),
-                                                url_expand_clause);
+    // 1. Obvious service roots (.svc / .svc/) go straight to the service-root listing.
+    if (is_obvious_service_root) {
+      ERPL_TRACE_INFO("ODATA_BIND", "Routing via service-root path based on URL heuristic");
+      bind_data = ODataReadBindData::FromServiceRoot(url, auth_params);
+      is_service_root = true;
+      if (max_page_size.has_value() && bind_data->GetODataClient() != nullptr) {
+        bind_data->GetODataClient()->SetMaxPageSize(max_page_size.value());
+      }
+      names = {"name", "kind", "url"};
+      return_types = {duckdb::LogicalTypeId::VARCHAR,
+                      duckdb::LogicalTypeId::VARCHAR,
+                      duckdb::LogicalTypeId::VARCHAR};
+      return std::move(bind_data);
     }
 
-    // Update names and types after processing expand clauses
-    duckdb_compat::AssignBindNames(names, bind_data->GetResultNames());
-    return_types = bind_data->GetResultTypes();
-  }
+    // 2. $metadata-first bind for entity sets: avoids an unbounded bind-time data GET and
+    // defers page-1 fetch to InitGlobal after projection, filter, and LIMIT pushdown.
+    // Datasphere (dual-URL @odata.context) and $expand (row-based type inference) use the
+    // lightweight $top=1 probe fallback below.
+    if (!is_datasphere && !ends_with_slash && !has_expand_request) {
+      try {
+        HttpUrl normalized_url = ODataClientFactory::NormalizeUrl(url);
+        HttpParams http_params;
+        http_params.url_encode = false;
+        auto http_client = std::make_shared<HttpSender>(http_params);
+        auto entity_client =
+            std::make_shared<ODataEntitySetClient>(http_client, normalized_url, auth_params);
+        if (max_page_size.has_value()) {
+          entity_client->SetMaxPageSize(max_page_size.value());
+        }
+
+        // Extract candidate entity set name from last path segment (strip query & key parens).
+        auto path = normalized_url.Path();
+        auto last_slash = path.find_last_of('/');
+        std::string candidate_name = (last_slash == std::string::npos) ? path : path.substr(last_slash + 1);
+        auto paren_pos = candidate_name.find('(');
+        if (paren_pos != std::string::npos) {
+          candidate_name = candidate_name.substr(0, paren_pos);
+        }
+
+        auto edmx = entity_client->GetMetadata();
+        entity_client->SetODataVersionDirectly(edmx.GetVersion());
+
+        bool found_entity_set = false;
+        const auto sets = edmx.FindEntitySets();
+        if (!candidate_name.empty()) {
+          for (const auto &es : sets) {
+            if (es.name == candidate_name) {
+              found_entity_set = true;
+              break;
+            }
+          }
+        }
+        if (found_entity_set) {
+          bind_data = ODataReadBindData::FromEntitySetClient(entity_client);
+          ODataReadBindHelpers::ProcessNamedParameters(bind_data.get(), input);
+          duckdb_compat::AssignBindNames(names, bind_data->GetResultNames());
+          return_types = bind_data->GetResultTypes();
+          bound_from_metadata = true;
+          ERPL_TRACE_INFO("ODATA_BIND",
+                          duckdb::StringUtil::Format(
+                              "Bound entity set '%s' from $metadata with %d columns (zero data GET at bind)",
+                              candidate_name.c_str(), (int)return_types.size()));
+        }
+      } catch (const duckdb::InvalidInputException &) {
+        throw;
+      } catch (const std::exception &e) {
+        const auto msg = erpl_odata::ReasonOf(e);
+        // Never send a second request after 401/403 (SAP locks users on repeated failed logons).
+        if (msg.find("HTTP 401") != std::string::npos || msg.find("HTTP 403") != std::string::npos) {
+          throw;
+        }
+        ERPL_TRACE_WARN("ODATA_BIND",
+                        "$metadata-first bind unavailable; falling back to $top=1 probe: " + msg);
+      }
+    }
+
+    // 3. Fallback probe (uses $top=1 when safe so we never download an unbounded page).
+    if (!bound_from_metadata) {
+      bool injected_top_one = false;
+      const auto *named_top = duckdb_compat::FindNamedParameter(input.named_parameters, "top");
+      const bool has_named_top = (named_top != nullptr && !named_top->IsNull() &&
+                                  named_top->GetValue<duckdb::idx_t>() > 0);
+      const bool allow_top_one_injection = !is_service_root && !ends_with_slash && !has_named_top;
+      ODataClientFactory::ProbeResult probe_result;
+      if (allow_top_one_injection) {
+        probe_result = ODataClientFactory::ProbeUrlForSchema(url, auth_params, injected_top_one);
+      } else if (has_named_top && !is_service_root && !ends_with_slash) {
+        // Caller explicitly bounded the result with top => N; probe with that same $top
+        // (and $expand/$skip if supplied) rather than overriding with $top=1.
+        std::string probe_url = url;
+        const auto sep = (probe_url.find('?') == std::string::npos) ? "?" : "&";
+        probe_url += sep + std::string("$top=") + std::to_string(named_top->GetValue<duckdb::idx_t>());
+        if (const auto *named_skip = duckdb_compat::FindNamedParameter(input.named_parameters, "skip");
+            named_skip != nullptr && !named_skip->IsNull() && named_skip->GetValue<duckdb::idx_t>() > 0) {
+          probe_url += "&$skip=" + std::to_string(named_skip->GetValue<duckdb::idx_t>());
+        }
+        if (has_expand_request && url_expand_clause.empty() && named_expand != nullptr) {
+          probe_url += "&$expand=" + ODataUrlCodec::encodeQueryValueForOption(
+                                         "$expand", named_expand->GetValue<std::string>());
+        }
+        probe_result = ODataClientFactory::ProbeUrl(probe_url, auth_params, max_page_size);
+        // Keep the original URL (without duplicated probe params) on the resulting client.
+        probe_result.normalized_url = ODataClientFactory::NormalizeUrl(url);
+      } else {
+        probe_result = ODataClientFactory::ProbeUrl(url, auth_params, max_page_size);
+      }
+
+      is_service_root = probe_result.is_service_root;
+      if (injected_top_one && !probe_result.is_service_root) {
+        // We injected $top=1 for bind-time schema/context discovery only. Do NOT buffer the
+        // 1-row response as page one of the scan (InitGlobal will fetch the real page one
+        // after projection/filter/LIMIT pushdown). Preserve @odata.context for Datasphere.
+        auto client = ODataClientFactory::CreateEntitySetClient(probe_result);
+        if (max_page_size.has_value()) {
+          client->SetMaxPageSize(max_page_size.value());
+        }
+        bind_data = ODataReadBindData::FromEntitySetClient(client);
+        if (!probe_result.initial_content.empty()) {
+          auto doc = duckdb_yyjson::yyjson_read(probe_result.initial_content.c_str(),
+                                                probe_result.initial_content.size(), 0);
+          if (doc) {
+            auto root = duckdb_yyjson::yyjson_doc_get_root(doc);
+            if (root && duckdb_yyjson::yyjson_is_obj(root)) {
+              auto ctx_val = duckdb_yyjson::yyjson_obj_get(root, "@odata.context");
+              if (ctx_val && duckdb_yyjson::yyjson_is_str(ctx_val)) {
+                std::string ctx_url = duckdb_yyjson::yyjson_get_str(ctx_val);
+                auto hash_pos = ctx_url.find('#');
+                std::string clean_ctx = (hash_pos == std::string::npos) ? ctx_url : ctx_url.substr(0, hash_pos);
+                if (is_datasphere) {
+                  client->SetMetadataContextUrl(clean_ctx);
+                  client->SetEntitySetNameFromContextFragment(ctx_url);
+                }
+              }
+              std::vector<std::string> col_names;
+              auto v4_arr = duckdb_yyjson::yyjson_obj_get(root, "value");
+              auto d_obj = duckdb_yyjson::yyjson_obj_get(root, "d");
+              auto arr = (v4_arr && duckdb_yyjson::yyjson_is_arr(v4_arr))
+                             ? v4_arr
+                             : ((d_obj && duckdb_yyjson::yyjson_is_obj(d_obj))
+                                    ? duckdb_yyjson::yyjson_obj_get(d_obj, "results")
+                                    : nullptr);
+              if (arr && duckdb_yyjson::yyjson_is_arr(arr)) {
+                auto first_row = duckdb_yyjson::yyjson_arr_get_first(arr);
+                if (first_row && duckdb_yyjson::yyjson_is_obj(first_row)) {
+                  duckdb_yyjson::yyjson_obj_iter iter;
+                  duckdb_yyjson::yyjson_obj_iter_init(first_row, &iter);
+                  duckdb_yyjson::yyjson_val *key;
+                  while ((key = duckdb_yyjson::yyjson_obj_iter_next(&iter))) {
+                    if (!duckdb_yyjson::yyjson_is_str(key)) {
+                      continue;
+                    }
+                    std::string k = duckdb_yyjson::yyjson_get_str(key);
+                    if (k == "__metadata" || k == "__deferred" || k.front() == '#' || k.find('@') != std::string::npos) {
+                      continue;
+                    }
+                    auto *v = duckdb_yyjson::yyjson_obj_iter_get_val(key);
+                    if (v && duckdb_yyjson::yyjson_is_obj(v) && duckdb_yyjson::yyjson_obj_get(v, "__deferred")) {
+                      continue;
+                    }
+                    col_names.push_back(std::move(k));
+                  }
+                }
+              }
+              if (!col_names.empty()) {
+                bind_data->SetExtractedColumnNames(col_names);
+              }
+            }
+            duckdb_yyjson::yyjson_doc_free(doc);
+          }
+        }
+      } else {
+        bind_data = ODataReadBindData::FromProbeResult(probe_result);
+      }
+
+      ODataReadBindHelpers::SetupSchemaFromProbeResult(
+          probe_result, bind_data.get(), return_types, names);
+
+      if (probe_result.is_service_root && max_page_size.has_value() &&
+          bind_data->GetODataClient() != nullptr) {
+        bind_data->GetODataClient()->SetMaxPageSize(max_page_size.value());
+      }
+
+      if (!probe_result.is_service_root) {
+        ODataReadBindHelpers::ProcessNamedParameters(bind_data.get(), input);
+        if (!url_expand_clause.empty()) {
+          ERPL_TRACE_DEBUG("ODATA_BIND",
+                           std::string("Processing expand clause from URL: ") +
+                               url_expand_clause);
+          ODataReadBindHelpers::ProcessExpandClause(bind_data.get(),
+                                                    url_expand_clause);
+        }
+        // Only needed when page one was buffered before expand schema was parsed.
+        bind_data->ExtractExpandedDataFromBufferedFirstPage();
+        duckdb_compat::AssignBindNames(names, bind_data->GetResultNames());
+        return_types = bind_data->GetResultTypes();
+      }
+    }
 
   ERPL_TRACE_INFO("ODATA_BIND",
                   duckdb::StringUtil::Format("Bound function with %d columns",
@@ -328,6 +492,7 @@ TableFunctionSet CreateODataReadFunction() {
     TableFunction read_entity_set({LogicalTypeId::VARCHAR}, ERPL_CALLBACK(ODataReadScan), ERPL_CALLBACK(ODataReadBind), InQuery<&ODataReadTableInitGlobalState>);
     read_entity_set.filter_pushdown = true;
     read_entity_set.projection_pushdown = true;
+    read_entity_set.filter_prune = true;
     read_entity_set.table_scan_progress = ODataReadTableProgress;
     
     // Add named parameters for TOP, SKIP, EXPAND, and COUNT

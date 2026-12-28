@@ -7,6 +7,9 @@
 #include "duckdb/function/pragma_function.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/extension_callback_manager.hpp"
+#include "duckdb/optimizer/optimizer_extension.hpp"
+#include "duckdb/planner/operator/logical_limit.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 
 #include "erpl_odata_extension.hpp"
 #include "http_send.hpp"
@@ -457,6 +460,68 @@ static void RegisterWebFunctions(ExtensionLoader &loader)
     erpl::CreateBasicSecretFunctions::Register(loader);
     erpl::CreateBearerTokenSecretFunctions::Register(loader);
     erpl_web::CreateMicrosoftEntraSecretFunctions::Register(loader);
+}
+
+template <class F>
+static auto TableFunctionNameOf(const F &fn, int) -> decltype(fn.GetName().GetIdentifierName()) {
+    return fn.GetName().GetIdentifierName();
+}
+template <class F>
+static auto TableFunctionNameOf(const F &fn, long) -> decltype(fn.name) {
+    return fn.name;
+}
+
+static void PushPlainODataLimits(LogicalOperator &op) {
+    if (op.type == LogicalOperatorType::LOGICAL_LIMIT) {
+        auto &limit = op.Cast<LogicalLimit>();
+        // Plain constant LIMIT with NO OFFSET only. Never push OFFSET/$skip without stable $orderby,
+        // and never push TopN / ORDER BY / DISTINCT / GROUP BY / residual filters.
+        const bool is_const_limit = limit.limit_val.Type() == LimitNodeType::CONSTANT_VALUE;
+        const bool no_offset = limit.offset_val.Type() == LimitNodeType::UNSET ||
+                               (limit.offset_val.Type() == LimitNodeType::CONSTANT_VALUE &&
+                                limit.offset_val.GetConstantValue() == 0);
+        if (is_const_limit && no_offset && !limit.children.empty()) {
+            LogicalOperator *cur = limit.children[0].get();
+            while (cur && cur->type == LogicalOperatorType::LOGICAL_PROJECTION && !cur->children.empty()) {
+                cur = cur->children[0].get();
+            }
+            if (cur && cur->type == LogicalOperatorType::LOGICAL_GET) {
+                auto &get = cur->Cast<LogicalGet>();
+                if (TableFunctionNameOf(get.function, 0) == "odata_read" && get.bind_data) {
+                    auto *bind_data = dynamic_cast<erpl_web::ODataReadBindData *>(get.bind_data.get());
+                    if (bind_data && !bind_data->IsServiceRootMode() && !bind_data->HasExplicitTopOrSkip()) {
+                        std::vector<duckdb::column_t> scan_col_ids;
+                        for (const auto &col_idx : get.GetColumnIds()) {
+                            scan_col_ids.push_back(col_idx.GetPrimaryIndex());
+                        }
+                        if (bind_data->CanPushAllTableFilters(scan_col_ids, &get.table_filters)) {
+                            const auto limit_val = static_cast<duckdb::idx_t>(limit.limit_val.GetConstantValue());
+                            if (limit_val > 0) {
+                                bind_data->SetPushedLimit(limit_val);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (auto &child : op.children) {
+        if (child) {
+            PushPlainODataLimits(*child);
+        }
+    }
+}
+
+static void ODataLimitOptimizer(OptimizerExtensionInput &, unique_ptr<LogicalOperator> &plan) {
+    if (plan) {
+        PushPlainODataLimits(*plan);
+    }
+}
+
+static void RegisterODataLimitOptimizer(DatabaseInstance &instance) {
+    OptimizerExtension ext;
+    ext.optimize_function = ODataLimitOptimizer;
+    OptimizerExtension::Register(DBConfig::GetConfig(instance), std::move(ext));
 }
 
 static void RegisterODataFunctions(ExtensionLoader &loader)
@@ -1083,6 +1148,7 @@ static void LoadInternal(ExtensionLoader &loader) {
     RegisterConfiguration(instance);
     RegisterWebFunctions(loader);
     RegisterODataFunctions(loader);
+    RegisterODataLimitOptimizer(instance);
     RegisterDatasphereFunctions(loader);
     RegisterSacFunctions(loader);
     RegisterOdpFunctions(loader);

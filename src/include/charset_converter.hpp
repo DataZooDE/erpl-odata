@@ -1,9 +1,6 @@
 #pragma once
 
 #include <string>
-#include <codecvt>
-#include <locale>
-#include <optional>
 #include <stdexcept>
 
 #include "duckdb.hpp"
@@ -25,16 +22,15 @@ public:
     explicit CharsetConverter(const std::string& content_type);
 
     std::string convert(const std::string& input) const;
+    bool needsConversion() const {
+        return charsetType != CharsetType::UTF8 && charsetType != CharsetType::BINARY;
+    }
 
 private:
-    mutable std::optional<std::wstring_convert<std::codecvt_utf8<wchar_t>, wchar_t>> utf8Converter;
     CharsetType charsetType;
     std::string charset;
 
-    std::wstring from_bytes(const std::string& input) const;
-    std::wstring from_bytes_iso8859_1(const std::string& input) const;
-    std::wstring from_bytes_iso8859_15(const std::string& input) const;
-    std::wstring from_bytes_windows_1252(const std::string& input) const;
+    std::string convertSingleByteToUtf8(const std::string& input) const;
 
     CharsetType detectCharsetType(const std::string& content_type) const;
     bool isBinaryContentType(const std::string& content_type) const;

@@ -399,16 +399,15 @@ TEST_CASE("a filter on a late schema column names that column in $filter",
     REQUIRE(named_the_right_column);
     REQUIRE_FALSE(named_a_wrong_column);
 
-    // $select must carry every column the query needs - both the projected one and the
-    // filtered one - or the service returns rows the filter cannot be evaluated against.
-    bool select_has_both = false;
+    // With filter_prune=true, $select carries only the projected column (UserName) and
+    // omits the filter-only column (LastName), which is already evaluated server-side in $filter.
+    bool select_has_projected_only = false;
     for (const auto &request : requests) {
         const auto select = request.DecodedQueryParam("$select");
-        if (select.find("UserName") != std::string::npos &&
-            select.find("LastName") != std::string::npos) {
-            select_has_both = true;
+        if (select == "UserName") {
+            select_has_projected_only = true;
         }
     }
-    INFO("no request carried a $select naming both columns");
-    REQUIRE(select_has_both);
+    INFO("expected $select=UserName with filter_prune=true");
+    REQUIRE(select_has_projected_only);
 }

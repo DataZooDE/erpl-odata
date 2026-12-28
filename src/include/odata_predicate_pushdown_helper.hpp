@@ -63,6 +63,11 @@ public:
     std::string TopClause() const;
     std::string SkipClause() const;
     std::string ExpandClause() const;
+    bool HasUntranslatedFilter() const { return has_untranslated_filter; }
+    // True when every filter in `filters` translates cleanly into a server-side $filter
+    // predicate (no skipped optional/advisory/bloom/dynamic/untranslatable filters and
+    // no exceptions). Used by the LIMIT -> $top optimizer before pushing $top.
+    bool CanPushAllFilters(duckdb::optional_ptr<duckdb::TableFilterSet> filters) const;
     
     // Apply all clauses to a URL
     HttpUrl ApplyFiltersToUrl(const HttpUrl &base_url);

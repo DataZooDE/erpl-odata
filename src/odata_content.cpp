@@ -111,6 +111,11 @@ ODataJsonContentMixin::ODataJsonContentMixin(const std::string& content)
     doc = std::shared_ptr<yyjson_doc>(yyjson_read(content.c_str(), content.size(), 0), yyjson_doc_free);
 }
 
+ODataJsonContentMixin::ODataJsonContentMixin(std::shared_ptr<yyjson_doc> parsed_doc)
+    : doc(std::move(parsed_doc))
+{
+}
+
 bool ODataJsonContentMixin::IsJsonContentType(const std::string& content_type)
 {
     return content_type.find("application/json") != std::string::npos;
@@ -186,74 +191,66 @@ ODataVersion ODataJsonContentMixin::DetectODataVersion(const std::string& conten
     return ODataVersion::V4;
 }
 
-ODataVersion ODataJsonContentMixin::DetectODataVersionFromPayload(const std::string& content)
+ODataVersion ODataJsonContentMixin::DetectODataVersionFromRoot(yyjson_val* root)
 {
-    ERPL_TRACE_DEBUG("DETECT_VERSION", "Starting OData version detection");
-    
-    if (content.empty()) {
-        ERPL_TRACE_DEBUG("DETECT_VERSION", "Empty content, version is undetermined");
-        return ODataVersion::UNKNOWN;
-    }
-    
-    // Parse the JSON content to detect OData version
-    auto doc = std::shared_ptr<yyjson_doc>(yyjson_read(content.c_str(), content.size(), 0), yyjson_doc_free);
-    if (!doc) {
-        ERPL_TRACE_DEBUG("DETECT_VERSION", "Failed to parse JSON, version is undetermined");
-        return ODataVersion::UNKNOWN;
-    }
-    
-    auto root = yyjson_doc_get_root(doc.get());
     if (!root || !yyjson_is_obj(root)) {
         ERPL_TRACE_DEBUG("DETECT_VERSION", "Root is not an object, version is undetermined");
         return ODataVersion::UNKNOWN;
     }
-    
-    // Simple and reliable version detection based on top-level elements
-    // OData v4: {"value": [...]}
-    // OData v2: {"d": [...]}
-    
+
     auto value_element = yyjson_obj_get(root, "value");
     if (value_element && yyjson_is_arr(value_element)) {
         ERPL_TRACE_DEBUG("DETECT_VERSION", "Found 'value' array, detecting as V4");
         return ODataVersion::V4;
     }
-    
+
     auto d_element = yyjson_obj_get(root, "d");
     if (d_element && yyjson_is_arr(d_element)) {
         ERPL_TRACE_DEBUG("DETECT_VERSION", "Found 'd' array, detecting as V2");
         return ODataVersion::V2;
     }
-    
-    // Check for other v4 indicators
+
     auto context = yyjson_obj_get(root, "@odata.context");
     if (context && yyjson_is_str(context)) {
         ERPL_TRACE_DEBUG("DETECT_VERSION", "Found '@odata.context', detecting as V4");
         return ODataVersion::V4;
     }
-    
-    // Check for other v2 indicators
+
     if (d_element && yyjson_is_obj(d_element)) {
-        // Check if d contains results array (typical for v2 collections)
         auto results = yyjson_obj_get(d_element, "results");
         if (results && yyjson_is_arr(results)) {
             ERPL_TRACE_DEBUG("DETECT_VERSION", "Found 'd' object with 'results' array, detecting as V2");
             return ODataVersion::V2;
         }
-        
-        // Check if d contains __metadata (typical for v2 single entities)
         auto metadata = yyjson_obj_get(d_element, "__metadata");
         if (metadata && yyjson_is_obj(metadata)) {
             ERPL_TRACE_DEBUG("DETECT_VERSION", "Found 'd' object with '__metadata', detecting as V2");
             return ODataVersion::V2;
         }
-        
-        // If we have a 'd' wrapper but can't determine the structure, assume V2
         ERPL_TRACE_DEBUG("DETECT_VERSION", "Found 'd' wrapper, assuming V2");
         return ODataVersion::V2;
     }
-    
+
     ERPL_TRACE_DEBUG("DETECT_VERSION", "No clear indicators found in the payload");
     return ODataVersion::UNKNOWN;
+}
+
+ODataVersion ODataJsonContentMixin::DetectODataVersionFromPayload(const std::string& content)
+{
+    ERPL_TRACE_DEBUG("DETECT_VERSION", "Starting OData version detection");
+
+    if (content.empty()) {
+        ERPL_TRACE_DEBUG("DETECT_VERSION", "Empty content, version is undetermined");
+        return ODataVersion::UNKNOWN;
+    }
+
+    auto parsed = std::shared_ptr<yyjson_doc>(yyjson_read(content.c_str(), content.size(), 0), yyjson_doc_free);
+    if (!parsed) {
+        ERPL_TRACE_DEBUG("DETECT_VERSION", "Failed to parse JSON, version is undetermined");
+        return ODataVersion::UNKNOWN;
+    }
+
+    return DetectODataVersionFromRoot(yyjson_doc_get_root(parsed.get()));
 }
 
 std::optional<ODataErrorInfo> ODataJsonContentMixin::TryGetODataError(yyjson_val *root)
@@ -1586,10 +1583,192 @@ std::optional<std::string> ODataJsonContentMixin::GetNextUrl(yyjson_val* root) {
 
 ODataEntitySetJsonContent::ODataEntitySetJsonContent(const std::string& content)
     : ODataJsonContentMixin(content)
-{ 
-    // Auto-detect and set OData version
-    auto detected_version = DetectODataVersion(content);
-    SetODataVersion(detected_version);
+{
+    auto detected = doc ? DetectODataVersionFromRoot(yyjson_doc_get_root(doc.get())) : ODataVersion::UNKNOWN;
+    SetODataVersion(detected != ODataVersion::UNKNOWN ? detected : ODataVersion::V4);
+}
+
+ODataEntitySetJsonContent::ODataEntitySetJsonContent(const std::string& content, ODataVersion known_version)
+    : ODataJsonContentMixin(content)
+{
+    if (known_version == ODataVersion::UNKNOWN && doc) {
+        known_version = DetectODataVersionFromRoot(yyjson_doc_get_root(doc.get()));
+    }
+    SetODataVersion(known_version != ODataVersion::UNKNOWN ? known_version : ODataVersion::V4);
+}
+
+ODataEntitySetJsonContent::ODataEntitySetJsonContent(std::shared_ptr<yyjson_doc> parsed_doc, ODataVersion known_version)
+    : ODataJsonContentMixin(std::move(parsed_doc))
+{
+    if (known_version == ODataVersion::UNKNOWN && doc) {
+        known_version = DetectODataVersionFromRoot(yyjson_doc_get_root(doc.get()));
+    }
+    SetODataVersion(known_version != ODataVersion::UNKNOWN ? known_version : ODataVersion::V4);
+}
+
+bool ODataEntitySetJsonContent::BeginRowStream(yyjson_arr_iter &iter, size_t &total_rows)
+{
+    total_rows = 0;
+    auto root = doc ? yyjson_doc_get_root(doc.get()) : nullptr;
+    auto json_values = GetValueArray(root);
+    if (!json_values) {
+        ThrowIfODataError(root);
+        if (GetNextUrl(root).has_value()) {
+            return false;
+        }
+        throw std::runtime_error("No value array found in OData response, cannot get rows.");
+    }
+    total_rows = yyjson_arr_size(json_values);
+    yyjson_arr_iter_init(json_values, &iter);
+    return total_rows > 0;
+}
+
+idx_t ODataEntitySetJsonContent::StreamRowsIntoChunk(
+    duckdb::DataChunk &output,
+    const std::vector<std::string> &output_col_names,
+    const std::vector<duckdb::LogicalType> &output_col_types,
+    const std::vector<bool> &output_is_row_id,
+    const std::vector<bool> &output_is_expanded,
+    yyjson_arr_iter &iter,
+    size_t &row_cursor,
+    size_t total_rows,
+    size_t emitted_row_base,
+    ConversionFailureLog *failure_log,
+    idx_t max_rows)
+{
+    const idx_t col_count = output.ColumnCount();
+    const idx_t to_emit = std::min<idx_t>(max_rows, total_rows > row_cursor ? (total_rows - row_cursor) : 0);
+    if (to_emit == 0) {
+        return 0;
+    }
+
+    for (idx_t r = 0; r < to_emit; ++r) {
+        yyjson_val *json_row = yyjson_arr_iter_next(&iter);
+        if (!json_row) {
+            return r;
+        }
+        row_cursor++;
+        const size_t global_row_idx = emitted_row_base + r;
+
+        for (idx_t c = 0; c < col_count; ++c) {
+            if (c < output_is_row_id.size() && output_is_row_id[c]) {
+                duckdb_compat::FlatData<int64_t>(output.data[c])[r] = static_cast<int64_t>(global_row_idx);
+                continue;
+            }
+            if (c < output_is_expanded.size() && output_is_expanded[c]) {
+                // Expanded slots are filled by the caller from ODataDataExtractor.
+                continue;
+            }
+            if (c >= output_col_names.size()) {
+                duckdb::FlatVector::SetNull(output.data[c], r, true);
+                continue;
+            }
+
+            const auto &col_name = output_col_names[c];
+            const auto &col_type = output_col_types[c];
+            yyjson_val *val = yyjson_is_obj(json_row)
+                                  ? yyjson_obj_getn(json_row, col_name.data(), col_name.size())
+                                  : nullptr;
+            if (!val || yyjson_is_null(val)) {
+                duckdb::FlatVector::SetNull(output.data[c], r, true);
+                continue;
+            }
+
+            auto &vec = output.data[c];
+            bool wrote_fast = false;
+            switch (col_type.id()) {
+            case duckdb::LogicalTypeId::VARCHAR:
+                if (yyjson_is_str(val)) {
+                    const char *ptr = yyjson_get_str(val);
+                    const size_t len = yyjson_get_len(val);
+                    if (!ptr) {
+                        duckdb_compat::FlatData<duckdb::string_t>(vec)[r] = duckdb::string_t();
+                        wrote_fast = true;
+                    } else if (!(len >= 8 && ptr[0] == '/' && ptr[1] == 'D' && ptr[2] == 'a' &&
+                                 ptr[3] == 't' && ptr[4] == 'e' && ptr[5] == '(')) {
+                        duckdb_compat::FlatData<duckdb::string_t>(vec)[r] =
+                            duckdb::StringVector::AddString(vec, ptr, len);
+                        wrote_fast = true;
+                    }
+                }
+                break;
+            case duckdb::LogicalTypeId::BOOLEAN:
+                if (yyjson_is_bool(val)) {
+                    duckdb_compat::FlatData<bool>(vec)[r] = yyjson_get_bool(val);
+                    wrote_fast = true;
+                }
+                break;
+            case duckdb::LogicalTypeId::INTEGER:
+                if (yyjson_is_int(val)) {
+                    const int64_t v = yyjson_get_int(val);
+                    if (v >= INT32_MIN && v <= INT32_MAX) {
+                        duckdb_compat::FlatData<int32_t>(vec)[r] = static_cast<int32_t>(v);
+                        wrote_fast = true;
+                    }
+                } else if (yyjson_is_uint(val)) {
+                    const uint64_t v = yyjson_get_uint(val);
+                    if (v <= static_cast<uint64_t>(INT32_MAX)) {
+                        duckdb_compat::FlatData<int32_t>(vec)[r] = static_cast<int32_t>(v);
+                        wrote_fast = true;
+                    }
+                }
+                break;
+            case duckdb::LogicalTypeId::BIGINT:
+                if (yyjson_is_sint(val)) {
+                    duckdb_compat::FlatData<int64_t>(vec)[r] = yyjson_get_sint(val);
+                    wrote_fast = true;
+                } else if (yyjson_is_uint(val)) {
+                    const uint64_t v = yyjson_get_uint(val);
+                    if (v <= static_cast<uint64_t>(INT64_MAX)) {
+                        duckdb_compat::FlatData<int64_t>(vec)[r] = static_cast<int64_t>(v);
+                        wrote_fast = true;
+                    }
+                }
+                break;
+            case duckdb::LogicalTypeId::DOUBLE:
+                if (yyjson_is_real(val)) {
+                    duckdb_compat::FlatData<double>(vec)[r] = yyjson_get_real(val);
+                    wrote_fast = true;
+                } else if (yyjson_is_sint(val)) {
+                    duckdb_compat::FlatData<double>(vec)[r] = static_cast<double>(yyjson_get_sint(val));
+                    wrote_fast = true;
+                } else if (yyjson_is_uint(val)) {
+                    duckdb_compat::FlatData<double>(vec)[r] = static_cast<double>(yyjson_get_uint(val));
+                    wrote_fast = true;
+                }
+                break;
+            default:
+                break;
+            }
+
+            if (wrote_fast) {
+                continue;
+            }
+
+            std::lock_guard<std::mutex> guard(fallback_decode_mutex_);
+            auto saved_log = conversion_failure_log;
+            std::shared_ptr<ConversionFailureLog> temp_log;
+            if (failure_log != nullptr && saved_log.get() != failure_log) {
+                // Use caller's per-execution failure log without taking ownership.
+                conversion_failure_log = std::shared_ptr<ConversionFailureLog>(failure_log, [](ConversionFailureLog *) {});
+            }
+            current_column_context = col_name;
+            try {
+                auto dv = DeserializeJsonValue(val, col_type);
+                output.SetValue(c, r, dv);
+            } catch (const StrictTypingViolation &) {
+                conversion_failure_log = std::move(saved_log);
+                throw;
+            } catch (const std::exception &e) {
+                ERPL_TRACE_ERROR("ODATA_TO_ROWS", duckdb::StringUtil::Format("Failed to deserialize %s: %s", col_name, e.what()));
+                RecordConversionFailure(JsonValueToDisplayString(val), e.what());
+                duckdb::FlatVector::SetNull(output.data[c], r, true);
+            }
+            conversion_failure_log = std::move(saved_log);
+        }
+    }
+
+    return to_emit;
 }
 
 std::string ODataEntitySetJsonContent::MetadataContextUrl()
