@@ -22,12 +22,13 @@ struct Way {
     http::ExchangeParts Parts() const { return {*transport, *pool, *governor, http::Clock::System()}; }
 };
 
-// Throws PermissionException if enable_external_access is off, and IOException outside of a query or without a usable trust store.
+// Throws PermissionException if enable_external_access is off and `origin` is not in erpl_odata_allowed_origins,
+// and IOException outside of a query or without a usable trust store.
 // `login`: the identity of whom the request is for; only it waits when the site asks for a pause. `asked`: what is sent, for the message: "HTTP GET to 'https://...'".
 Way OpenWay(const http::Origin &origin, const std::string &login, const HttpParams &params, const std::string &asked);
 
 // Only the check of OpenWay, for a login that opens a browser before it sends anything.
-void RequireAccessTo(const std::string &host);
+void RequireAccessTo(const http::Origin &origin);
 
 // An answer that is an error everywhere: the site is busy or gives up. Never a page of data.
 bool IsBusyStatus(int status);

@@ -36,6 +36,7 @@ public:
 
 private:
     duckdb::ClientContext *outer;
+    bool outer_skipped_secrets = false;
 };
 
 // While it lives, this thread's requests put back what the query has changed at a service. They are sent even if the query was
@@ -138,6 +139,35 @@ std::unique_lock<std::mutex> LockInQuery(std::mutex &mutex);
 std::string ReasonOf(const std::exception &e);
 // `e` ended a write request: may it have had an effect all the same? No if it was not sent, or was refused.
 bool MayHaveWritten(const std::exception &e);
+
+// Validates and normalizes an exact HTTP(S) origin string for erpl_odata_allowed_origins.
+// Accepts only scheme://host[:port] (http/https), with no userinfo, no wildcard, no path/query/fragment
+// (including no trailing slash), no whitespace or control characters, and a valid port (1..65535, no
+// leading zeros). Scheme and host are lowercased, default ports 80/443 are normalized, and IPv6 literals
+// are validated and canonicalized keeping their brackets.
+// Returns the canonical origin on success, or an empty string with `error` populated on failure.
+std::string NormalizeAllowedOrigin(const std::string &raw, std::string &error);
+
+// True when enable_external_access is explicitly set to false in `context`.
+bool ExternalAccessDisabled(duckdb::ClientContext &context);
+
+// Returns true if persistent secret lookup already failed with a disabled-filesystem PermissionException
+// on this DatabaseInstance (avoiding DuckDB v1.5.x's half-initialized SecretManager throwing
+// "Secret Storage with name 'memory' already registered!" on subsequent calls).
+bool PersistentSecretsMarkedUnavailable(duckdb::ClientContext &context);
+
+// True when a DuckDB PermissionException came from persistent-secret filesystem access
+// (mentioning .duckdb_secret) while enable_external_access is false, so automatic secret lookups
+// can continue without authentication instead of aborting an allowed or origin-checked request.
+bool IsDisabledPersistentSecretError(duckdb::ClientContext &context, const duckdb::PermissionException &e);
+
+// Records that persistent secret lookup was skipped during the current query and logs a warning
+// through both DuckDB's logger and ERPL tracing.
+void NotePersistentSecretsSkipped(duckdb::ClientContext &context, const std::string &cause);
+
+// Returns a user-facing hint (with leading space) when persistent secrets were skipped in the
+// current QueryScope, or an empty string otherwise.
+std::string PersistentSecretsSkippedHint();
 
 // Process-wide, like DuckDB's settings behind them. Read for every request, so a catalog that is already attached sees a change.
 struct TlsSettings {

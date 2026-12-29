@@ -177,6 +177,35 @@ static void OnUnsafeAllowCustomServiceUrls(ClientContext &context, SetScope scop
     erpl_web::ServiceUrlPolicy::SetCustomServiceUrlsAllowed(true);
 }
 
+static void OnAllowedOrigins(ClientContext &context, SetScope scope, Value &parameter)
+{
+    if (scope == SetScope::SESSION) {
+        throw InvalidInputException(
+            "erpl_odata_allowed_origins can only be set globally (SET erpl_odata_allowed_origins = [...])");
+    }
+    if (parameter.IsNull()) {
+        throw InvalidInputException("erpl_odata_allowed_origins cannot be NULL; use an empty list [] to clear it");
+    }
+    vector<Value> normalized;
+    for (const auto &entry : ListValue::GetChildren(parameter)) {
+        if (entry.IsNull()) {
+            throw InvalidInputException("erpl_odata_allowed_origins entries cannot be NULL");
+        }
+        std::string error;
+        auto canonical = erpl_odata::NormalizeAllowedOrigin(entry.GetValue<std::string>(), error);
+        if (canonical.empty()) {
+            throw InvalidInputException("Invalid erpl_odata_allowed_origins entry: %s", error);
+        }
+        normalized.emplace_back(std::move(canonical));
+    }
+    if (!normalized.empty() && erpl_odata::ExternalAccessDisabled(context)) {
+        throw InvalidInputException(
+            "Cannot set non-empty erpl_odata_allowed_origins when enable_external_access is disabled. "
+            "Configure erpl_odata_allowed_origins before running SET enable_external_access = false.");
+    }
+    parameter = Value::LIST(LogicalType::VARCHAR, std::move(normalized));
+}
+
 // Tracing configuration callbacks
 static void OnTraceEnabled(ClientContext &context, SetScope scope, Value &parameter)
 {
@@ -336,6 +365,17 @@ static void RegisterConfiguration(DatabaseInstance &instance)
                                   "accepts the literal string 'I_UNDERSTAND_THIS_SENDS_TOKENS_ELSEWHERE'. Loopback "
                                   "addresses never need this.",
                                   LogicalTypeId::VARCHAR, Value(""), OnUnsafeAllowCustomServiceUrls);
+
+    config.AddExtensionOption("erpl_odata_allowed_origins",
+                                  "Global allowlist of exact HTTP(S) origins (scheme://host[:port], no wildcards, "
+                                  "userinfo, path, query, or fragment) that erpl_odata may reach when "
+                                  "enable_external_access is false. Empty by default (refuses all origins). "
+                                  "Re-checked on redirects, nextLink pagination, $metadata/context URLs, and OAuth "
+                                  "token requests. Cannot be changed after lock_configuration = true.",
+                                  LogicalType::LIST(LogicalType::VARCHAR),
+                                  Value::LIST(LogicalType::VARCHAR, {}),
+                                  OnAllowedOrigins,
+                                  SetScope::GLOBAL);
 
     // Tracing configuration options
     config.AddExtensionOption("erpl_trace_enabled", "Enable ERPL-OData extension tracing functionality", 

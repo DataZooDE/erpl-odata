@@ -34,16 +34,17 @@ SELECT COUNT(*) FROM duckdb_functions() WHERE function_name LIKE '%datasphere%' 
 # ============================================================================
 
 # Test that extension-specific settings exist.
-# 11 = 7 tracing/telemetry settings + erpl_ca_cert_file and
+# 12 = 7 tracing/telemetry settings + erpl_ca_cert_file and
 # erpl_unsafe_disable_server_cert_verification, added with TLS verification (#63),
-# + erpl_unsafe_allow_custom_service_urls, added with the service-URL gate (#199).
+# + erpl_unsafe_allow_custom_service_urls, added with the service-URL gate (#199),
+# + erpl_odata_allowed_origins, added for exact-origin allowlisting under enable_external_access = false.
 #
 # This count is deliberately exact: adding a setting - especially an unsafe one - should
 # not pass unnoticed, and updating this line is the prompt to document it.
 query I
 SELECT COUNT(*) FROM duckdb_settings() WHERE name LIKE 'erpl_%';
 ----
-11
+12
 
 # Verify core settings exist
 query I

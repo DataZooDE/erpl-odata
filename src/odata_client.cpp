@@ -137,6 +137,9 @@ void ODataClient<TResponse>::DetectODataVersion()
         EdmCache::GetInstance().Set(metadata_url, edmx);
         
     } catch (const std::exception& e) {
+        if (duckdb::ErrorData(e).Type() == duckdb::ExceptionType::PERMISSION) {
+            throw;
+        }
         ERPL_TRACE_WARN("ODATA_CLIENT", "Failed to fetch or parse metadata: " + std::string(e.what()) + ", will try to detect from data response");
         // Don't throw here - we'll try to detect version from the actual data response
     }
@@ -756,6 +759,9 @@ Edmx ODataServiceClient::GetMetadata()
         try {
             metadata_url = GetMetadataContextUrl();
         } catch (const std::exception& e) {
+            if (duckdb::ErrorData(e).Type() == duckdb::ExceptionType::PERMISSION) {
+                throw;
+            }
             const std::string msg = e.what();
             if (msg.find("HTTP 401") != std::string::npos || msg.find("HTTP 403") != std::string::npos) {
                 throw;
@@ -983,11 +989,13 @@ ODataClientFactory::ProbeResult ODataClientFactory::ProbeUrlInternal(
                 break;
             case 401:
                 ss << "Authentication failed for OData service at: " << safe_url
-                   << " (HTTP 401 - check your credentials in the secret)";
+                   << " (HTTP 401 - check your credentials in the secret)"
+                   << erpl_odata::PersistentSecretsSkippedHint();
                 break;
             case 403:
                 ss << "Access forbidden to OData service at: " << safe_url
-                   << " (HTTP 403 - check if your user has permission to access this service)";
+                   << " (HTTP 403 - check if your user has permission to access this service)"
+                   << erpl_odata::PersistentSecretsSkippedHint();
                 break;
             case 404:
                 ss << "OData service not found at: " << safe_url

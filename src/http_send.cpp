@@ -8,10 +8,15 @@
 #include "datazoo/http/httplib_transport.hpp"
 #include "datazoo/http_duckdb/query.hpp"
 #include "datazoo/oauth2/provider.hpp"
+#include "duckdb_compat.hpp"
+#include "duckdb_compat/logging.hpp"
 
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception/http_exception.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/logging/logger.hpp"
+#include "duckdb/main/secret/secret_manager.hpp"
+#include "duckdb/storage/object_cache.hpp"
 
 #include <openssl/bio.h>
 #include <openssl/err.h>
@@ -23,7 +28,10 @@
 #include <thread>
 #include <unordered_map>
 #ifndef _WIN32
+#include <arpa/inet.h>
 #include <pthread.h>
+#else
+#include <ws2tcpip.h>
 #endif
 
 namespace erpl_odata
@@ -39,6 +47,7 @@ constexpr std::chrono::seconds CLEAN_UP_TIME {10};
 constexpr uint32_t REQUESTS_AT_A_TIME = 1000;        // of one login to one site: no limit until it throttles
 
 thread_local duckdb::ClientContext *current_query = nullptr;
+thread_local bool current_query_skipped_persistent_secrets = false;
 thread_local bool cleaning_up = false;
 std::atomic<bool> without_query {false}; // tests only
 
@@ -372,14 +381,22 @@ bool FollowRedirect(HttpRequest &request, const HttpResponse &response)
 
 // ----------------------------------------------------------------------
 
-QueryScope::QueryScope(duckdb::ClientContext &context) : outer(current_query)
+QueryScope::QueryScope(duckdb::ClientContext &context)
+    : outer(current_query), outer_skipped_secrets(current_query_skipped_persistent_secrets)
 {
+    if (outer != &context) {
+        current_query_skipped_persistent_secrets = false;
+    }
     current_query = &context;
 }
 
-QueryScope::QueryScope(duckdb::CatalogTransaction &transaction) : outer(current_query)
+QueryScope::QueryScope(duckdb::CatalogTransaction &transaction)
+    : outer(current_query), outer_skipped_secrets(current_query_skipped_persistent_secrets)
 {
     if (transaction.context) {
+        if (outer != transaction.context.get()) {
+            current_query_skipped_persistent_secrets = false;
+        }
         current_query = transaction.context.get();
     }
 }
@@ -387,6 +404,7 @@ QueryScope::QueryScope(duckdb::CatalogTransaction &transaction) : outer(current_
 QueryScope::~QueryScope()
 {
     current_query = outer;
+    current_query_skipped_persistent_secrets = outer_skipped_secrets;
 }
 
 CleanUpScope::CleanUpScope() : outer(cleaning_up)
@@ -494,18 +512,237 @@ void TlsSettings::SetVerifyServer(bool verify)
 
 // ----------------------------------------------------------------------
 
-void RequireAccessTo(const std::string &host)
+std::string NormalizeAllowedOrigin(const std::string &raw, std::string &error)
+{
+    error.clear();
+    if (raw.empty()) {
+        error = "origin cannot be empty";
+        return {};
+    }
+    for (unsigned char c : raw) {
+        if (c <= 0x20 || c == 0x7f) {
+            error = "origin must not contain whitespace or control characters";
+            return {};
+        }
+    }
+    const auto scheme_end = raw.find("://");
+    if (scheme_end == std::string::npos) {
+        error = "origin must use http:// or https://";
+        return {};
+    }
+    const auto scheme = ToLower(raw.substr(0, scheme_end));
+    if (scheme != "http" && scheme != "https") {
+        error = "origin scheme must be http or https";
+        return {};
+    }
+    const auto authority = raw.substr(scheme_end + 3);
+    if (authority.empty()) {
+        error = "origin has no host";
+        return {};
+    }
+    for (char c : authority) {
+        if (c == '/' || c == '?' || c == '#' || c == '@' || c == '*' || c == '\\' || c == ',' || c == ';') {
+            error = "origin must be exactly scheme://host[:port] with no userinfo, wildcard, path, query, or fragment";
+            return {};
+        }
+    }
+
+    std::string host;
+    std::string port_str;
+    bool has_port = false;
+    if (authority[0] == '[') {
+        const auto close = authority.find(']');
+        if (close == std::string::npos || close == 1) {
+            error = "invalid IPv6 host in origin";
+            return {};
+        }
+        const auto inner = authority.substr(1, close - 1);
+        if (inner.find('%') != std::string::npos) {
+            error = "IPv6 zone identifiers are not allowed in origins";
+            return {};
+        }
+        unsigned char addr[16];
+        if (inet_pton(AF_INET6, inner.c_str(), addr) != 1) {
+            error = "invalid IPv6 address in origin";
+            return {};
+        }
+        char canonical_ip[INET6_ADDRSTRLEN];
+        if (!inet_ntop(AF_INET6, addr, canonical_ip, sizeof(canonical_ip))) {
+            error = "failed to canonicalize IPv6 address in origin";
+            return {};
+        }
+        host = std::string("[") + ToLower(std::string(canonical_ip)) + "]";
+        if (close + 1 < authority.size()) {
+            if (authority[close + 1] != ':') {
+                error = "invalid characters after IPv6 host in origin";
+                return {};
+            }
+            has_port = true;
+            port_str = authority.substr(close + 2);
+        }
+    } else {
+        const auto colon = authority.find(':');
+        has_port = (colon != std::string::npos);
+        host = ToLower(authority.substr(0, colon));
+        port_str = has_port ? authority.substr(colon + 1) : std::string();
+        if (host.empty()) {
+            error = "origin has no host";
+            return {};
+        }
+        if (host.front() == '.' || host.back() == '.' || host.find("..") != std::string::npos) {
+            error = "invalid host in origin";
+            return {};
+        }
+        for (char c : host) {
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_')) {
+                error = "host contains an invalid character";
+                return {};
+            }
+        }
+    }
+
+    const int default_port = (scheme == "https") ? 443 : 80;
+    int port = default_port;
+    if (has_port) {
+        if (port_str.empty() || port_str.size() > 5 || port_str[0] == '0' ||
+            port_str.find_first_not_of("0123456789") != std::string::npos) {
+            error = "port must be a decimal number from 1 to 65535 without leading zeros";
+            return {};
+        }
+        port = std::stoi(port_str);
+        if (port < 1 || port > 65535) {
+            error = "port must be a number from 1 to 65535";
+            return {};
+        }
+    }
+
+    std::string normalized = scheme + "://" + host;
+    if (port != default_port) {
+        normalized += ":" + std::to_string(port);
+    }
+    try {
+        (void)http::ParseUrl(normalized);
+    } catch (const std::invalid_argument &e) {
+        error = e.what();
+        return {};
+    }
+    return normalized;
+}
+
+bool ExternalAccessDisabled(duckdb::ClientContext &context)
+{
+    duckdb::Value value;
+    return duckdb_compat::TryGetContextSetting(context, "enable_external_access", value) && !value.IsNull() &&
+           !value.GetValue<bool>();
+}
+
+namespace {
+class PersistentSecretsUnavailableEntry : public duckdb::ObjectCacheEntry {
+public:
+    static std::string ObjectType() { return "erpl_odata_persistent_secrets_unavailable"; }
+    std::string GetObjectType() override { return ObjectType(); }
+    virtual duckdb::optional_idx GetEstimatedCacheMemory() const { return duckdb::optional_idx(); }
+};
+} // namespace
+
+bool PersistentSecretsMarkedUnavailable(duckdb::ClientContext &context)
+{
+    auto &db = duckdb::DatabaseInstance::GetDatabase(context);
+    return db.GetObjectCache().Get<PersistentSecretsUnavailableEntry>(PersistentSecretsUnavailableEntry::ObjectType()) !=
+           nullptr;
+}
+
+bool IsDisabledPersistentSecretError(duckdb::ClientContext &context, const duckdb::PermissionException &e)
+{
+    if (!ExternalAccessDisabled(context)) {
+        return false;
+    }
+    const auto msg = ReasonOf(e);
+    const bool is_fs_denied = msg.find("file system operations are disabled") != std::string::npos ||
+                              msg.find("Cannot access file") != std::string::npos ||
+                              msg.find("Cannot access directory") != std::string::npos;
+    if (!is_fs_denied) {
+        return false;
+    }
+    if (msg.find(".duckdb_secret") != std::string::npos) {
+        return true;
+    }
+    const auto secret_path = duckdb::SecretManager::Get(context).PersistentSecretPath();
+    if (secret_path.empty()) {
+        return false;
+    }
+    const auto expanded_secret_path = duckdb::FileSystem::ExpandPath(secret_path, nullptr);
+    return msg.find(secret_path) != std::string::npos ||
+           (!expanded_secret_path.empty() && msg.find(expanded_secret_path) != std::string::npos);
+}
+
+void NotePersistentSecretsSkipped(duckdb::ClientContext &context, const std::string &cause)
+{
+    auto &db = duckdb::DatabaseInstance::GetDatabase(context);
+    db.GetObjectCache().GetOrCreate<PersistentSecretsUnavailableEntry>(PersistentSecretsUnavailableEntry::ObjectType());
+    current_query_skipped_persistent_secrets = true;
+    const std::string message =
+        "erpl_odata: persistent secrets could not be read while enable_external_access is false; "
+        "continuing without automatic HTTP authentication. To use automatic HTTP secrets, set "
+        "allow_persistent_secrets = false before creating temporary secrets, or add secret_directory "
+        "to allowed_directories before disabling external access. Cause: " +
+        cause;
+    DUCKDB_LOG_WARNING(context, message);
+    ERPL_TRACE_WARN("HTTP_AUTH", message);
+}
+
+std::string PersistentSecretsSkippedHint()
+{
+    if (!current_query_skipped_persistent_secrets) {
+        return {};
+    }
+    return " Note: persistent secrets could not be read while enable_external_access is false, so this "
+           "request was sent without automatic HTTP authentication. Set allow_persistent_secrets = false "
+           "before creating temporary secrets, or add secret_directory to allowed_directories before "
+           "disabling external access.";
+}
+
+void RequireAccessTo(const http::Origin &origin)
 {
     if (current_query) {
-        http::RequireExternalAccess(*current_query, host + " cannot be reached");
+        if (!ExternalAccessDisabled(*current_query)) {
+            return;
+        }
+        std::string req_error;
+        const auto canonical_request = NormalizeAllowedOrigin(origin.Base(), req_error);
+        duckdb::Value allowed_value;
+        bool has_allowlist = false;
+        if (duckdb_compat::TryGetContextSetting(*current_query, "erpl_odata_allowed_origins", allowed_value) &&
+            !allowed_value.IsNull() && allowed_value.type().id() == duckdb::LogicalTypeId::LIST) {
+            const auto &entries = duckdb::ListValue::GetChildren(allowed_value);
+            has_allowlist = !entries.empty();
+            if (!canonical_request.empty()) {
+                for (const auto &entry : entries) {
+                    if (entry.IsNull() || entry.type().id() != duckdb::LogicalTypeId::VARCHAR) {
+                        continue; // fail closed on malformed entry
+                    }
+                    std::string entry_error;
+                    const auto canonical_entry = NormalizeAllowedOrigin(entry.GetValue<std::string>(), entry_error);
+                    if (!canonical_entry.empty() && canonical_entry == canonical_request) {
+                        return;
+                    }
+                }
+            }
+        }
+        if (has_allowlist) {
+            throw duckdb::PermissionException(
+                "%s cannot be reached: enable_external_access is false in this session (origin '%s' is not in erpl_odata_allowed_origins)",
+                origin.host, canonical_request.empty() ? origin.Base() : canonical_request);
+        }
+        http::RequireExternalAccess(*current_query, origin.host + " cannot be reached");
     } else if (!without_query) {
-        throw duckdb::IOException("%s was not asked: the request does not belong to a query. This is a bug in erpl_odata", host);
+        throw duckdb::IOException("%s was not asked: the request does not belong to a query. This is a bug in erpl_odata", origin.host);
     }
 }
 
 Way OpenWay(const http::Origin &origin, const std::string &login, const HttpParams &params, const std::string &asked)
 {
-    RequireAccessTo(origin.host);
+    RequireAccessTo(origin);
     Way way;
     http::TransportConfig config;
     config.connect_timeout = Milliseconds(params.timeout);
@@ -665,6 +902,16 @@ std::unique_ptr<HttpResponse> HttpSender::SendRequest(HttpRequest &request) cons
         try {
             http::Url url;
             url.origin = http::ParseUrl(request.url.ToSchemeHostAndPort()).origin;
+            if (request.url.HasUserinfo() && current_query && ExternalAccessDisabled(*current_query)) {
+                throw duckdb::PermissionException(
+                    "%s cannot be reached: enable_external_access is false in this session (URLs with userinfo are not allowed)",
+                    url.origin.host);
+            }
+            if (request.headers.count("Host") > 0 && current_query && ExternalAccessDisabled(*current_query)) {
+                throw duckdb::PermissionException(
+                    "%s cannot be reached: enable_external_access is false in this session (custom Host header is not allowed)",
+                    url.origin.host);
+            }
             url.target = http_params.url_encode ? EncodeTarget(path_and_query) : path_and_query;
             if (url.target.find(' ') != std::string::npos) {
                 throw std::invalid_argument("it has a space, and the address is sent as it is: write %20 instead");

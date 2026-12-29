@@ -1,3 +1,5 @@
+#include "duckdb_compat.hpp"
+#include "http_send.hpp"
 #include "http_types.hpp"
 
 #include <regex>
@@ -158,6 +160,7 @@ void HttpUrl::ParseUrl(const std::string& url) {
     scheme = m[1].str();
     username = m[3].str();
     password = m[4].str();
+    has_userinfo = m[2].matched;
     host = m[5].str();
     port = m[6].str();
     path = m[7].str();
@@ -341,6 +344,10 @@ std::string HttpUrl::Fragment() const { return fragment; }
 std::string HttpUrl::Username() const { return username; }
 std::string HttpUrl::Password() const { return password; }
 
+bool HttpUrl::HasUserinfo() const {
+    return has_userinfo || !username.empty() || !password.empty();
+}
+
 bool HttpUrl::IsWireSafeTarget() const {
     // Host and port reach the Host header, path and query the request line. The fragment
     // never leaves the client, so it is not included.
@@ -377,34 +384,46 @@ bool HttpUrl::IsSameOrigin(const HttpUrl& other) const {
 std::shared_ptr<HttpAuthParams> HttpAuthParams::FromDuckDbSecrets(duckdb::ClientContext &context, const std::string &url)
 {
     auto ret = std::make_shared<HttpAuthParams>();
+    if (erpl_odata::ExternalAccessDisabled(context) && erpl_odata::PersistentSecretsMarkedUnavailable(context)) {
+        erpl_odata::NotePersistentSecretsSkipped(context, "persistent secret storage was previously inaccessible");
+        return ret;
+    }
 
     auto transaction = duckdb::CatalogTransaction::GetSystemCatalogTransaction(context);
     auto &secret_manager = duckdb::SecretManager::Get(context);
 
-    auto basic_match = secret_manager.LookupSecret(transaction, url, "http_basic");
-	if (basic_match.HasMatch()) {
-        ERPL_TRACE_DEBUG("HTTP_AUTH", "Found http_basic secret for URL: " + url);
-        const auto &kv_secret = dynamic_cast<const KeyValueSecret &>(basic_match.GetSecret());
-		auto username = kv_secret.TryGetValue("username", true); // error_on_missing = true
-		auto password = kv_secret.TryGetValue("password", true); // error_on_missing = true
+    try {
+        auto basic_match = secret_manager.LookupSecret(transaction, url, "http_basic");
+        if (basic_match.HasMatch()) {
+            ERPL_TRACE_DEBUG("HTTP_AUTH", "Found http_basic secret for URL: " + url);
+            const auto &kv_secret = dynamic_cast<const KeyValueSecret &>(basic_match.GetSecret());
+            auto username = kv_secret.TryGetValue("username", true); // error_on_missing = true
+            auto password = kv_secret.TryGetValue("password", true); // error_on_missing = true
 
-        ret->basic_credentials = std::make_tuple(username.ToString(), password.ToString());
-        return ret;
-	}
+            ret->basic_credentials = std::make_tuple(username.ToString(), password.ToString());
+            return ret;
+        }
 
-    auto bearer_match = secret_manager.LookupSecret(transaction, url, "http_bearer");
-	if (bearer_match.HasMatch()) {
-        ERPL_TRACE_DEBUG("HTTP_AUTH", "Found http_bearer secret for URL: " + url);
-		const auto &kv_secret = dynamic_cast<const KeyValueSecret &>(bearer_match.GetSecret());
-		auto token = kv_secret.TryGetValue("token", true); // error_on_missing = true
-		ret->bearer_token = token.ToString();
-	}
+        auto bearer_match = secret_manager.LookupSecret(transaction, url, "http_bearer");
+        if (bearer_match.HasMatch()) {
+            ERPL_TRACE_DEBUG("HTTP_AUTH", "Found http_bearer secret for URL: " + url);
+            const auto &kv_secret = dynamic_cast<const KeyValueSecret &>(bearer_match.GetSecret());
+            auto token = kv_secret.TryGetValue("token", true); // error_on_missing = true
+            ret->bearer_token = token.ToString();
+        }
+    } catch (const duckdb::PermissionException &e) {
+        if (!erpl_odata::IsDisabledPersistentSecretError(context, e)) {
+            throw;
+        }
+        erpl_odata::NotePersistentSecretsSkipped(context, e.what());
+        return std::make_shared<HttpAuthParams>();
+    }
 
     if (ret->AuthType() == HttpAuthType::NONE) {
         ERPL_TRACE_DEBUG("HTTP_AUTH", "No authentication secrets found for URL: " + url);
     }
 
-	return ret;
+    return ret;
 }
 
 std::shared_ptr<HttpAuthParams> HttpAuthParams::FromDuckDbSecrets(duckdb::ClientContext &context, const HttpUrl &url)

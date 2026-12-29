@@ -332,6 +332,9 @@ static unique_ptr<FunctionData> ODataDescribeBind(
                         ERPL_TRACE_INFO("ODATA_DESCRIBE_BIND", "Resolved service root from $metadata");
                     }
                 } catch (const std::exception &e) {
+                    if (duckdb::ErrorData(e).Type() == duckdb::ExceptionType::PERMISSION) {
+                        throw;
+                    }
                     const auto msg = erpl_odata::ReasonOf(e);
                     if (msg.find("HTTP 401") != std::string::npos || msg.find("HTTP 403") != std::string::npos) {
                         throw;
@@ -377,6 +380,9 @@ static unique_ptr<FunctionData> ODataDescribeBind(
                 }
             }
         } catch (const std::exception &e) {
+            if (duckdb::ErrorData(e).Type() == duckdb::ExceptionType::PERMISSION) {
+                throw;
+            }
             const auto msg = erpl_odata::ReasonOf(e);
             // Never trigger a second logon attempt after 401/403.
             if (msg.find("HTTP 401") != std::string::npos || msg.find("HTTP 403") != std::string::npos) {
