@@ -387,6 +387,50 @@ SELECT * FROM http_post('https://httpbin.org/anything','Hello','text/plain');
 SELECT * FROM http_post('https://httpbin.org/anything','a=1&b=2','application/x-www-form-urlencoded');
 ```
 
+### Restricting Origins When External Access Is Disabled
+
+When `enable_external_access` is set to `false`, ERPL-OData refuses all outbound HTTP
+requests by default. To allow only specific exact HTTP(S) origins (for example, an
+internal SAP Gateway host), configure `erpl_odata_allowed_origins` **before** disabling
+external access and lock the configuration:
+
+```sql
+LOAD erpl_odata;
+SET erpl_odata_allowed_origins = ['https://sap.example.com'];
+SET enable_external_access = false;
+SET lock_configuration = true;
+```
+
+Rules and limitations:
+
+- **Default:** `[]` (empty — every origin is refused when `enable_external_access = false`).
+- **Exact origins only:** entries must be `scheme://host[:port]` with `http` or `https`,
+  no wildcards, no userinfo (`user@host`), no path (including trailing `/`), no query,
+  no fragment, and no whitespace or control characters. Scheme and host are lowercased,
+  default ports (`80`/`443`) are normalized, and IPv6 literals are canonicalized.
+- **Cannot reopen access:** once `enable_external_access = false`, setting a non-empty
+  `erpl_odata_allowed_origins` list is rejected (clearing to `[]` remains allowed until
+  `lock_configuration = true`). `SET SESSION` is rejected; the option is global.
+- **Re-checked everywhere:** initial requests, every HTTP redirect, every `nextLink` /
+  `__next` / `odata.nextLink` page, every `$metadata` / `@odata.context` fetch, and every
+  OAuth token/authorization endpoint request. Caller-supplied `Host` header overrides and
+  URLs with userinfo are also refused while `enable_external_access = false`.
+- **Automatic HTTP secrets (`stored_secrets`):** DuckDB's `SecretManager::LookupSecret`
+  scans persistent secrets in `secret_directory` (default `~/.duckdb/stored_secrets`)
+  before temporary secrets. When `enable_external_access = false` blocks reading those
+  files, automatic `http_basic` / `http_bearer` lookups continue without authentication
+  (and with a `WARN` trace) instead of failing on `*.duckdb_secret`; no stored credential
+  is read. If secrets were already materialized before disabling external access (for
+  example via `FROM duckdb_secrets()`), those cached secrets remain in memory and scoped
+  as configured. Because DuckDB does not expose per-storage lookup publicly, an
+  unreadable persistent secret file can also shadow a temporary HTTP secret; set
+  `allow_persistent_secrets = false` before creating temporary secrets, or add
+  `secret_directory` to `allowed_directories` before disabling external access. Named
+  and unnamed lookups that require reading a persistent secret file (including Graph)
+  remain refused.
+- **Delta Sharing:** `delta_share_*` table data is read through DuckDB's `parquet_scan`,
+  which is governed by DuckDB's own access rules rather than `erpl_odata_allowed_origins`.
+
 ### TLS Certificate Verification
 
 Every HTTPS request made by ERPL-OData verifies the server certificate. If you connect

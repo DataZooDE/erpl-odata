@@ -137,6 +137,9 @@ void ODataClient<TResponse>::DetectODataVersion()
         EdmCache::GetInstance().Set(metadata_url, edmx);
         
     } catch (const std::exception& e) {
+        if (duckdb::ErrorData(e).Type() == duckdb::ExceptionType::PERMISSION) {
+            throw;
+        }
         ERPL_TRACE_WARN("ODATA_CLIENT", "Failed to fetch or parse metadata: " + std::string(e.what()) + ", will try to detect from data response");
         // Don't throw here - we'll try to detect version from the actual data response
     }
@@ -756,6 +759,9 @@ Edmx ODataServiceClient::GetMetadata()
         try {
             metadata_url = GetMetadataContextUrl();
         } catch (const std::exception& e) {
+            if (duckdb::ErrorData(e).Type() == duckdb::ExceptionType::PERMISSION) {
+                throw;
+            }
             const std::string msg = e.what();
             if (msg.find("HTTP 401") != std::string::npos || msg.find("HTTP 403") != std::string::npos) {
                 throw;

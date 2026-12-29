@@ -1,5 +1,6 @@
 #include "duckdb_argument_helper.hpp"
 #include "duckdb_compat.hpp"
+#include "http_send.hpp"
 #include "tracing.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/catalog/catalog_transaction.hpp"
@@ -434,19 +435,32 @@ std::shared_ptr<HttpAuthParams> ResolveHttpAuthFromSecrets(duckdb::ClientContext
     auto transaction = duckdb::CatalogTransaction::GetSystemCatalogTransaction(context);
     auto &secret_manager = duckdb::SecretManager::Get(context);
 
-    auto basic_match = secret_manager.LookupSecret(transaction, url, "http_basic");
-    if (basic_match.HasMatch()) {
-        const auto &secret = dynamic_cast<const duckdb::KeyValueSecret &>(basic_match.GetSecret());
-        const auto secret_name = secret.GetName();
-        auth_params->basic_credentials = std::make_tuple(RequireSecretValue(secret, "username", duckdb_compat::Str(secret_name)),
-                                                         RequireSecretValue(secret, "password", duckdb_compat::Str(secret_name)));
-        return auth_params;
-    }
+    try {
+        auto basic_match = secret_manager.LookupSecret(transaction, url, "http_basic");
+        if (basic_match.HasMatch()) {
+            const auto &secret = dynamic_cast<const duckdb::KeyValueSecret &>(basic_match.GetSecret());
+            const auto secret_name = secret.GetName();
+            auth_params->basic_credentials = std::make_tuple(RequireSecretValue(secret, "username", duckdb_compat::Str(secret_name)),
+                                                             RequireSecretValue(secret, "password", duckdb_compat::Str(secret_name)));
+            return auth_params;
+        }
 
-    auto bearer_match = secret_manager.LookupSecret(transaction, url, "http_bearer");
-    if (bearer_match.HasMatch()) {
-        const auto &secret = dynamic_cast<const duckdb::KeyValueSecret &>(bearer_match.GetSecret());
-        auth_params->bearer_token = RequireSecretValue(secret, "token", duckdb_compat::Str(secret.GetName()));
+        auto bearer_match = secret_manager.LookupSecret(transaction, url, "http_bearer");
+        if (bearer_match.HasMatch()) {
+            const auto &secret = dynamic_cast<const duckdb::KeyValueSecret &>(bearer_match.GetSecret());
+            auth_params->bearer_token = RequireSecretValue(secret, "token", duckdb_compat::Str(secret.GetName()));
+        }
+    } catch (const duckdb::PermissionException &e) {
+        if (!erpl_odata::IsDisabledPersistentSecretError(context, e)) {
+            throw;
+        }
+        ERPL_TRACE_WARN("HTTP_AUTH",
+                        "DuckDB could not scan persistent secrets while enable_external_access is false; "
+                        "continuing without automatic HTTP secret lookup. To use automatic HTTP secrets, "
+                        "add secret_directory to allowed_directories before disabling external access or "
+                        "set allow_persistent_secrets = false before creating temporary secrets. Cause: " +
+                            std::string(e.what()));
+        return std::make_shared<HttpAuthParams>();
     }
 
     return auth_params;

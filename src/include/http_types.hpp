@@ -113,6 +113,9 @@ public:
 
     bool IsSameOrigin(const HttpUrl& other) const;
 
+    // True when the URL carried a userinfo component (even an empty `@` authority prefix).
+    bool HasUserinfo() const;
+
     // True when this URL can be put in a request line as-is.
     //
     // HttpUrl's parser matches CR and LF inside the path and query, so a URL carrying either
@@ -133,6 +136,7 @@ private:
     std::string fragment;
     std::string username;
     std::string password;
+    bool has_userinfo = false;
 };
 
 // Helper function to check for HTTP redirect status codes

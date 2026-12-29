@@ -139,6 +139,22 @@ std::string ReasonOf(const std::exception &e);
 // `e` ended a write request: may it have had an effect all the same? No if it was not sent, or was refused.
 bool MayHaveWritten(const std::exception &e);
 
+// Validates and normalizes an exact HTTP(S) origin string for erpl_odata_allowed_origins.
+// Accepts only scheme://host[:port] (http/https), with no userinfo, no wildcard, no path/query/fragment
+// (including no trailing slash), no whitespace or control characters, and a valid port (1..65535, no
+// leading zeros). Scheme and host are lowercased, default ports 80/443 are normalized, and IPv6 literals
+// are validated and canonicalized keeping their brackets.
+// Returns the canonical origin on success, or an empty string with `error` populated on failure.
+std::string NormalizeAllowedOrigin(const std::string &raw, std::string &error);
+
+// True when enable_external_access is explicitly set to false in `context`.
+bool ExternalAccessDisabled(duckdb::ClientContext &context);
+
+// True when a DuckDB PermissionException came from persistent-secret filesystem access while
+// enable_external_access is false, so automatic secret lookups can fail closed to no credentials
+// instead of aborting an allowed or origin-checked request.
+bool IsDisabledPersistentSecretError(duckdb::ClientContext &context, const duckdb::PermissionException &e);
+
 // Process-wide, like DuckDB's settings behind them. Read for every request, so a catalog that is already attached sees a change.
 struct TlsSettings {
     std::string ca_cert_file; // PEM, trusted instead of the system's store; empty: SSL_CERT_FILE, then the system's

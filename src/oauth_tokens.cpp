@@ -258,7 +258,7 @@ oauth2::TokenAnswer FetchWithCredentials(const TokenSite &site)
 std::string TokenWithCredentials(const TokenSite &site, const std::string &rejected)
 {
     // also for a token that is in memory
-    RequireAccessTo(HttpUrl(site.provider.token_url).Host());
+    RequireAccessTo(Checked([&] { return http::ParseUrl(site.provider.token_url).origin; }));
     return Checked([&] {
         CredentialsGrant grant(site);
         try {
@@ -304,7 +304,7 @@ bool WasRefused(const TokenSite &site, const std::string &access_token)
 
 Refreshed RefreshTokens(const TokenSite &site, std::string refresh_token, oauth2::TokenAnswer &tokens, std::string &why)
 {
-    RequireAccessTo(HttpUrl(site.provider.token_url).Host()); // also for a token that is in memory
+    RequireAccessTo(Checked([&] { return http::ParseUrl(site.provider.token_url).origin; })); // also for a token that is in memory
     const bool works_once = site.provider.refresh_tokens_rotate;
     if (works_once && FindSuccessor(site, refresh_token, tokens)) {
         return Refreshed::YES;
@@ -346,7 +346,8 @@ Refreshed RefreshTokens(const TokenSite &site, std::string refresh_token, oauth2
 oauth2::TokenAnswer LogInWithBrowser(const TokenSite &site, const std::string &redirect_uri, int default_port)
 {
     return Checked([&] {
-        RequireAccessTo(HttpUrl(site.provider.authorization_url).Host()); // before a browser opens
+        RequireAccessTo(http::ParseUrl(site.provider.authorization_url).origin); // before a browser opens
+        RequireAccessTo(http::ParseUrl(site.provider.token_url).origin);         // token exchange happens after login
         static std::mutex one_browser;
         const auto lock = LockInQuery(one_browser);
         const auto listen_at = ListenAt(redirect_uri, default_port);
