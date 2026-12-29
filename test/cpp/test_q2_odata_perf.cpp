@@ -1,3 +1,19 @@
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
 #include "catch.hpp"
 
 #include "charset_converter.hpp"
@@ -17,14 +33,11 @@
 #include "test_database.hpp"
 #include "test_extension_load_sql.hpp"
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
 #include <zlib.h>
 
 #include <atomic>
 #include <cerrno>
+#include <cstdint>
 #include <cstring>
 #include <string>
 #include <thread>
@@ -386,13 +399,58 @@ TEST_CASE("Q2: transport requests gzip, decodes gzip body, and retries once on s
     datazoo::http::ConnectionPool pool;
     datazoo::http::SharedGovernor governor;
 
-    auto read_full_headers = [](int fd, std::string &out) -> bool {
+    // Cross-platform loopback socket helpers (Linux MSG_NOSIGNAL, macOS SO_NOSIGPIPE, Windows Winsock2).
+#ifdef _WIN32
+    using SocketHandle = SOCKET;
+    constexpr SocketHandle kInvalidSocket = INVALID_SOCKET;
+    struct WinsockScope {
+        bool ok = false;
+        WinsockScope() {
+            WSADATA wsa{};
+            ok = (WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+        }
+        ~WinsockScope() {
+            if (ok) {
+                WSACleanup();
+            }
+        }
+    } winsock;
+    REQUIRE(winsock.ok);
+    auto close_socket = [](SocketHandle fd) { ::closesocket(fd); };
+    auto is_interrupted = []() { return WSAGetLastError() == WSAEINTR; };
+    auto disable_sigpipe = [](SocketHandle) {};
+    constexpr int kSendFlags = 0;
+#else
+    using SocketHandle = int;
+    constexpr SocketHandle kInvalidSocket = -1;
+    auto close_socket = [](SocketHandle fd) { ::close(fd); };
+    auto is_interrupted = []() { return errno == EINTR; };
+    auto disable_sigpipe = [](SocketHandle fd) {
+#ifdef SO_NOSIGPIPE
+        int on = 1;
+        ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
+#else
+        (void)fd;
+#endif
+    };
+#ifdef MSG_NOSIGNAL
+    constexpr int kSendFlags = MSG_NOSIGNAL;
+#else
+    constexpr int kSendFlags = 0;
+#endif
+#endif
+
+    auto read_full_headers = [&](SocketHandle fd, std::string &out) -> bool {
         out.clear();
         char buf[4096];
         while (out.find("\r\n\r\n") == std::string::npos) {
+#ifdef _WIN32
+            const int n = ::recv(fd, buf, static_cast<int>(sizeof(buf)), 0);
+#else
             const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
+#endif
             if (n < 0) {
-                if (errno == EINTR) {
+                if (is_interrupted()) {
                     continue;
                 }
                 return false;
@@ -404,12 +462,16 @@ TEST_CASE("Q2: transport requests gzip, decodes gzip body, and retries once on s
         }
         return true;
     };
-    auto send_all = [](int fd, const std::string &data) -> bool {
+    auto send_all = [&](SocketHandle fd, const std::string &data) -> bool {
         size_t sent = 0;
         while (sent < data.size()) {
-            const ssize_t n = ::send(fd, data.data() + sent, data.size() - sent, MSG_NOSIGNAL);
+#ifdef _WIN32
+            const int n = ::send(fd, data.data() + sent, static_cast<int>(data.size() - sent), kSendFlags);
+#else
+            const ssize_t n = ::send(fd, data.data() + sent, data.size() - sent, kSendFlags);
+#endif
             if (n < 0) {
-                if (errno == EINTR) {
+                if (is_interrupted()) {
                     continue;
                 }
                 return false;
@@ -422,10 +484,10 @@ TEST_CASE("Q2: transport requests gzip, decodes gzip body, and retries once on s
         return true;
     };
 
-    const int srv = ::socket(AF_INET, SOCK_STREAM, 0);
-    REQUIRE(srv >= 0);
+    const SocketHandle srv = ::socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(srv != kInvalidSocket);
     int yes = 1;
-    setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+    ::setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&yes), sizeof(yes));
 
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
@@ -447,8 +509,9 @@ TEST_CASE("Q2: transport requests gzip, decodes gzip body, and retries once on s
     std::atomic<int> accept_count{0};
 
     std::thread server_thread([&]() {
-        const int c1 = ::accept(srv, nullptr, nullptr);
-        if (c1 >= 0) {
+        const SocketHandle c1 = ::accept(srv, nullptr, nullptr);
+        if (c1 != kInvalidSocket) {
+            disable_sigpipe(c1);
             accept_count.fetch_add(1);
             std::string req1;
             if (read_full_headers(c1, req1)) {
@@ -470,11 +533,12 @@ TEST_CASE("Q2: transport requests gzip, decodes gzip body, and retries once on s
                     }
                 }
             }
-            ::close(c1);
+            close_socket(c1);
         }
 
-        const int c2 = ::accept(srv, nullptr, nullptr);
-        if (c2 >= 0) {
+        const SocketHandle c2 = ::accept(srv, nullptr, nullptr);
+        if (c2 != kInvalidSocket) {
+            disable_sigpipe(c2);
             accept_count.fetch_add(1);
             std::string req_retry;
             if (read_full_headers(c2, req_retry)) {
@@ -488,9 +552,9 @@ TEST_CASE("Q2: transport requests gzip, decodes gzip body, and retries once on s
                     served_ok.fetch_add(1);
                 }
             }
-            ::close(c2);
+            close_socket(c2);
         }
-        ::close(srv);
+        close_socket(srv);
     });
 
     const auto url = datazoo::http::ParseUrl("http://127.0.0.1:" + std::to_string(port) + "/gz/Items");
