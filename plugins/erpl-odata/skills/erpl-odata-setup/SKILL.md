@@ -231,6 +231,27 @@ SET erpl_unsafe_disable_server_cert_verification = '';   -- back to verifying
 On Linux the extension looks for the system bundle at `$SSL_CERT_FILE` and the usual
 distribution paths. If yours lives elsewhere, set `SSL_CERT_FILE` before starting DuckDB.
 
+## Restricting origins when `enable_external_access = false`
+
+When locking down DuckDB, configure `erpl_odata_allowed_origins` **before** disabling
+external access (non-empty assignments are rejected once `enable_external_access = false`):
+
+```sql
+LOAD erpl_odata;
+SET erpl_odata_allowed_origins = ['https://sap.example.com'];
+SET enable_external_access = false;
+SET lock_configuration = true;
+```
+
+Entries must be exact `http(s)://host[:port]` origins (no wildcards, userinfo, paths,
+queries, or fragments). The allowlist is empty by default and is re-checked on redirects,
+`nextLink`/`__next`/`odata.nextLink` pages, `$metadata`/`@odata.context`, and OAuth token
+endpoints. Custom `Host` headers and URL userinfo are refused while external access is off.
+If unreadable persistent `*.duckdb_secret` files block DuckDB's secret lookup, automatic
+HTTP secret lookup logs a warning and continues without authentication; use
+`SET allow_persistent_secrets = false` before creating temporary secrets, or add
+`secret_directory` to `allowed_directories` before disabling external access.
+
 ## Telemetry
 
 The extension sends anonymous usage events (extension and DuckDB version, OS, function

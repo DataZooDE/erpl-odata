@@ -36,6 +36,7 @@ public:
 
 private:
     duckdb::ClientContext *outer;
+    bool outer_skipped_secrets = false;
 };
 
 // While it lives, this thread's requests put back what the query has changed at a service. They are sent even if the query was
@@ -150,10 +151,23 @@ std::string NormalizeAllowedOrigin(const std::string &raw, std::string &error);
 // True when enable_external_access is explicitly set to false in `context`.
 bool ExternalAccessDisabled(duckdb::ClientContext &context);
 
-// True when a DuckDB PermissionException came from persistent-secret filesystem access while
-// enable_external_access is false, so automatic secret lookups can fail closed to no credentials
-// instead of aborting an allowed or origin-checked request.
+// Returns true if persistent secret lookup already failed with a disabled-filesystem PermissionException
+// on this DatabaseInstance (avoiding DuckDB v1.5.x's half-initialized SecretManager throwing
+// "Secret Storage with name 'memory' already registered!" on subsequent calls).
+bool PersistentSecretsMarkedUnavailable(duckdb::ClientContext &context);
+
+// True when a DuckDB PermissionException came from persistent-secret filesystem access
+// (mentioning .duckdb_secret) while enable_external_access is false, so automatic secret lookups
+// can continue without authentication instead of aborting an allowed or origin-checked request.
 bool IsDisabledPersistentSecretError(duckdb::ClientContext &context, const duckdb::PermissionException &e);
+
+// Records that persistent secret lookup was skipped during the current query and logs a warning
+// through both DuckDB's logger and ERPL tracing.
+void NotePersistentSecretsSkipped(duckdb::ClientContext &context, const std::string &cause);
+
+// Returns a user-facing hint (with leading space) when persistent secrets were skipped in the
+// current QueryScope, or an empty string otherwise.
+std::string PersistentSecretsSkippedHint();
 
 // Process-wide, like DuckDB's settings behind them. Read for every request, so a catalog that is already attached sees a change.
 struct TlsSettings {

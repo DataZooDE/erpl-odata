@@ -431,6 +431,10 @@ std::string RequireSecretValue(const duckdb::KeyValueSecret &secret, const std::
 
 std::shared_ptr<HttpAuthParams> ResolveHttpAuthFromSecrets(duckdb::ClientContext &context, const std::string &url) {
     auto auth_params = std::make_shared<HttpAuthParams>();
+    if (erpl_odata::ExternalAccessDisabled(context) && erpl_odata::PersistentSecretsMarkedUnavailable(context)) {
+        erpl_odata::NotePersistentSecretsSkipped(context, "persistent secret storage was previously inaccessible");
+        return auth_params;
+    }
 
     auto transaction = duckdb::CatalogTransaction::GetSystemCatalogTransaction(context);
     auto &secret_manager = duckdb::SecretManager::Get(context);
@@ -454,12 +458,7 @@ std::shared_ptr<HttpAuthParams> ResolveHttpAuthFromSecrets(duckdb::ClientContext
         if (!erpl_odata::IsDisabledPersistentSecretError(context, e)) {
             throw;
         }
-        ERPL_TRACE_WARN("HTTP_AUTH",
-                        "DuckDB could not scan persistent secrets while enable_external_access is false; "
-                        "continuing without automatic HTTP secret lookup. To use automatic HTTP secrets, "
-                        "add secret_directory to allowed_directories before disabling external access or "
-                        "set allow_persistent_secrets = false before creating temporary secrets. Cause: " +
-                            std::string(e.what()));
+        erpl_odata::NotePersistentSecretsSkipped(context, e.what());
         return std::make_shared<HttpAuthParams>();
     }
 

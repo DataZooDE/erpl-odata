@@ -419,7 +419,8 @@ Rules and limitations:
   scans persistent secrets in `secret_directory` (default `~/.duckdb/stored_secrets`)
   before temporary secrets. When `enable_external_access = false` blocks reading those
   files, automatic `http_basic` / `http_bearer` lookups continue without authentication
-  (and with a `WARN` trace) instead of failing on `*.duckdb_secret`; no stored credential
+  (emitting a DuckDB warning log, an ERPL `WARN` trace, and a hint on a following `401`/`403`
+  error) instead of failing on `*.duckdb_secret`; no stored credential
   is read. If secrets were already materialized before disabling external access (for
   example via `FROM duckdb_secrets()`), those cached secrets remain in memory and scoped
   as configured. Because DuckDB does not expose per-storage lookup publicly, an

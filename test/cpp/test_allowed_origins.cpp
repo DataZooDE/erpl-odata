@@ -101,6 +101,7 @@ TEST_CASE("origin normalization accepts exact http(s) origins and canonicalizes 
     CHECK(CheckNormalize("http://[2001:DB8::1]:80", true) == "http://[2001:db8::1]");
     CHECK(CheckNormalize("https://sap.example.com:80", true) == "https://sap.example.com:80");
     CHECK(CheckNormalize("http://sap.example.com:443", true) == "http://sap.example.com:443");
+    CHECK(CheckNormalize("https://sap_gw.example.com:8443", true) == "https://sap_gw.example.com:8443");
 }
 
 TEST_CASE("origin normalization rejects wildcards, userinfo, paths, queries, whitespace, and malformed entries",
@@ -482,6 +483,29 @@ TEST_CASE("stored_secrets does not fail under enable_external_access = false", "
         CHECK_FALSE(req.HasHeader("Authorization"));
     }
 
+    // Also verify http_get (uses web_functions -> ResolveHttpAuthFromSecrets) skips unreadable stored_secrets
+    // without leaking credentials or throwing a duckdb_secret error, and emits a DuckDB warning log.
+    const size_t before_http_get = allowed.RequestCount();
+    REQUIRE(ErrorOf(con, "CALL enable_logging(level := 'warning')") == "");
+    REQUIRE(ErrorOf(con, "SELECT * FROM http_get('" + allowed.Url("/svc/Airlines") + "')") == "");
+    const auto http_get_reqs = allowed.Requests();
+    REQUIRE(http_get_reqs.size() > before_http_get);
+    for (size_t i = before_http_get; i < http_get_reqs.size(); i++) {
+        CHECK_FALSE(http_get_reqs[i].HasHeader("Authorization"));
+    }
+    auto logs = con.Query("SELECT message FROM duckdb_logs() WHERE message LIKE '%persistent secrets could not be read%'");
+    REQUIRE_FALSE(logs->HasError());
+    auto log_chunk = logs->Fetch();
+    CHECK((log_chunk != nullptr && log_chunk->size() >= 1));
+
+    // A 401 response after skipping persistent secrets appends the actionable hint.
+    allowed.OnPath("/svc/NeedsAuth", CannedResponse::Error(401, "unauthorized"));
+    const auto auth401_err = ErrorOf(con, "SELECT * FROM odata_read('" + allowed.Url("/svc/NeedsAuth") + "')");
+    INFO(auth401_err);
+    CHECK(auth401_err.find("Authentication failed") != std::string::npos);
+    CHECK(auth401_err.find("persistent secrets could not be read") != std::string::npos);
+    CHECK(auth401_err.find("allow_persistent_secrets = false") != std::string::npos);
+
     // When SecretManager already materialized and cached persistent secrets BEFORE disabling external access
     // (via FROM duckdb_secrets()), the already-loaded scoped secret authenticates ONLY its matching allowed origin
     // without touching disk, while disallowed origins remain completely blocked.
@@ -516,7 +540,7 @@ TEST_CASE("stored_secrets does not fail under enable_external_access = false", "
     auto &con3 = temp_db.Con();
     REQUIRE(ErrorOf(con3, "SET allow_persistent_secrets = false") == "");
     REQUIRE(ErrorOf(con3, ErplOdataLoadSql()) == "");
-    REQUIRE(ErrorOf(con3, "CREATE TEMP SECRET t_bearer (TYPE http_bearer, SCOPE '" + allowed.BaseUrl() +
+    REQUIRE(ErrorOf(con3, "CREATE SECRET t_bearer (TYPE http_bearer, SCOPE '" + allowed.BaseUrl() +
                               "', TOKEN 'temp-ok')") == "");
     REQUIRE(ErrorOf(con3, "SET erpl_odata_allowed_origins = ['" + allowed.BaseUrl() + "']") == "");
     REQUIRE(ErrorOf(con3, "SET enable_external_access = false") == "");
@@ -530,6 +554,52 @@ TEST_CASE("stored_secrets does not fail under enable_external_access = false", "
         }
     }
     CHECK(saw_temp_bearer);
+
+    // With allow_persistent_secrets = false, a temporary http_basic secret also authenticates the allowed origin.
+    const size_t before_temp_basic = allowed.RequestCount();
+    TestDatabase temp_basic_db;
+    auto &con4 = temp_basic_db.Con();
+    REQUIRE(ErrorOf(con4, "SET allow_persistent_secrets = false") == "");
+    REQUIRE(ErrorOf(con4, ErplOdataLoadSql()) == "");
+    REQUIRE(ErrorOf(con4, "CREATE SECRET t_basic (TYPE http_basic, SCOPE '" + allowed.BaseUrl() +
+                              "', USERNAME 'tu', PASSWORD 'tp')") == "");
+    REQUIRE(ErrorOf(con4, "SET erpl_odata_allowed_origins = ['" + allowed.BaseUrl() + "']") == "");
+    REQUIRE(ErrorOf(con4, "SET enable_external_access = false") == "");
+    REQUIRE(ErrorOf(con4, "SELECT * FROM odata_read('" + allowed.Url("/svc/Airlines") + "')") == "");
+    const auto reqs4 = allowed.Requests();
+    REQUIRE(reqs4.size() > before_temp_basic);
+    bool saw_temp_basic = false;
+    for (size_t i = before_temp_basic; i < reqs4.size(); i++) {
+        if (reqs4[i].Header("Authorization").rfind("Basic ", 0) == 0) {
+            saw_temp_basic = true;
+        }
+    }
+    CHECK(saw_temp_basic);
+
+    // Documented workaround: adding secret_directory to allowed_directories BEFORE disabling external access
+    // lets DuckDB read the scoped persistent secret and send it ONLY to the allowed origin.
+    const size_t before_allow_dir = allowed.RequestCount();
+    const size_t before_allow_dir_denied = denied.RequestCount();
+    TestDatabase allow_dir_db;
+    auto &con5 = allow_dir_db.Con();
+    REQUIRE(ErrorOf(con5, "SET secret_directory = '" + secrets.Str() + "'") == "");
+    REQUIRE(ErrorOf(con5, "SET allowed_directories = ['" + secrets.Str() + "']") == "");
+    REQUIRE(ErrorOf(con5, ErplOdataLoadSql()) == "");
+    REQUIRE(ErrorOf(con5, "SET erpl_odata_allowed_origins = ['" + allowed.BaseUrl() + "']") == "");
+    REQUIRE(ErrorOf(con5, "SET enable_external_access = false") == "");
+    REQUIRE(ErrorOf(con5, "SELECT * FROM odata_read('" + allowed.Url("/svc/Airlines") + "')") == "");
+    const auto reqs5 = allowed.Requests();
+    REQUIRE(reqs5.size() > before_allow_dir);
+    bool saw_persistent_auth = false;
+    for (size_t i = before_allow_dir; i < reqs5.size(); i++) {
+        if (reqs5[i].HasHeader("Authorization")) {
+            saw_persistent_auth = true;
+        }
+    }
+    CHECK(saw_persistent_auth);
+    CHECK(ErrorOf(con5, "SELECT * FROM odata_read('" + denied.Url("/svc/Airlines") + "')").find(REFUSED) !=
+          std::string::npos);
+    CHECK(denied.RequestCount() == before_allow_dir_denied);
 }
 
 TEST_CASE("non-empty allowlist still refuses every outbound HTTP entry point to a disallowed origin",

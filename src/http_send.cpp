@@ -9,10 +9,14 @@
 #include "datazoo/http_duckdb/query.hpp"
 #include "datazoo/oauth2/provider.hpp"
 #include "duckdb_compat.hpp"
+#include "duckdb_compat/logging.hpp"
 
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception/http_exception.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/logging/logger.hpp"
+#include "duckdb/main/secret/secret_manager.hpp"
+#include "duckdb/storage/object_cache.hpp"
 
 #include <openssl/bio.h>
 #include <openssl/err.h>
@@ -43,6 +47,7 @@ constexpr std::chrono::seconds CLEAN_UP_TIME {10};
 constexpr uint32_t REQUESTS_AT_A_TIME = 1000;        // of one login to one site: no limit until it throttles
 
 thread_local duckdb::ClientContext *current_query = nullptr;
+thread_local bool current_query_skipped_persistent_secrets = false;
 thread_local bool cleaning_up = false;
 std::atomic<bool> without_query {false}; // tests only
 
@@ -376,14 +381,22 @@ bool FollowRedirect(HttpRequest &request, const HttpResponse &response)
 
 // ----------------------------------------------------------------------
 
-QueryScope::QueryScope(duckdb::ClientContext &context) : outer(current_query)
+QueryScope::QueryScope(duckdb::ClientContext &context)
+    : outer(current_query), outer_skipped_secrets(current_query_skipped_persistent_secrets)
 {
+    if (outer != &context) {
+        current_query_skipped_persistent_secrets = false;
+    }
     current_query = &context;
 }
 
-QueryScope::QueryScope(duckdb::CatalogTransaction &transaction) : outer(current_query)
+QueryScope::QueryScope(duckdb::CatalogTransaction &transaction)
+    : outer(current_query), outer_skipped_secrets(current_query_skipped_persistent_secrets)
 {
     if (transaction.context) {
+        if (outer != transaction.context.get()) {
+            current_query_skipped_persistent_secrets = false;
+        }
         current_query = transaction.context.get();
     }
 }
@@ -391,6 +404,7 @@ QueryScope::QueryScope(duckdb::CatalogTransaction &transaction) : outer(current_
 QueryScope::~QueryScope()
 {
     current_query = outer;
+    current_query_skipped_persistent_secrets = outer_skipped_secrets;
 }
 
 CleanUpScope::CleanUpScope() : outer(cleaning_up)
@@ -580,7 +594,7 @@ std::string NormalizeAllowedOrigin(const std::string &raw, std::string &error)
             return {};
         }
         for (char c : host) {
-            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.')) {
+            if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '_')) {
                 error = "host contains an invalid character";
                 return {};
             }
@@ -622,14 +636,70 @@ bool ExternalAccessDisabled(duckdb::ClientContext &context)
            !value.GetValue<bool>();
 }
 
+namespace {
+class PersistentSecretsUnavailableEntry : public duckdb::ObjectCacheEntry {
+public:
+    static std::string ObjectType() { return "erpl_odata_persistent_secrets_unavailable"; }
+    std::string GetObjectType() override { return ObjectType(); }
+    virtual duckdb::optional_idx GetEstimatedCacheMemory() const { return duckdb::optional_idx(); }
+};
+} // namespace
+
+bool PersistentSecretsMarkedUnavailable(duckdb::ClientContext &context)
+{
+    auto &db = duckdb::DatabaseInstance::GetDatabase(context);
+    return db.GetObjectCache().Get<PersistentSecretsUnavailableEntry>(PersistentSecretsUnavailableEntry::ObjectType()) !=
+           nullptr;
+}
+
 bool IsDisabledPersistentSecretError(duckdb::ClientContext &context, const duckdb::PermissionException &e)
 {
     if (!ExternalAccessDisabled(context)) {
         return false;
     }
     const auto msg = ReasonOf(e);
-    return msg.find("file system operations are disabled") != std::string::npos ||
-           msg.find("Cannot access file") != std::string::npos;
+    const bool is_fs_denied = msg.find("file system operations are disabled") != std::string::npos ||
+                              msg.find("Cannot access file") != std::string::npos ||
+                              msg.find("Cannot access directory") != std::string::npos;
+    if (!is_fs_denied) {
+        return false;
+    }
+    if (msg.find(".duckdb_secret") != std::string::npos) {
+        return true;
+    }
+    const auto secret_path = duckdb::SecretManager::Get(context).PersistentSecretPath();
+    if (secret_path.empty()) {
+        return false;
+    }
+    const auto expanded_secret_path = duckdb::FileSystem::ExpandPath(secret_path, nullptr);
+    return msg.find(secret_path) != std::string::npos ||
+           (!expanded_secret_path.empty() && msg.find(expanded_secret_path) != std::string::npos);
+}
+
+void NotePersistentSecretsSkipped(duckdb::ClientContext &context, const std::string &cause)
+{
+    auto &db = duckdb::DatabaseInstance::GetDatabase(context);
+    db.GetObjectCache().GetOrCreate<PersistentSecretsUnavailableEntry>(PersistentSecretsUnavailableEntry::ObjectType());
+    current_query_skipped_persistent_secrets = true;
+    const std::string message =
+        "erpl_odata: persistent secrets could not be read while enable_external_access is false; "
+        "continuing without automatic HTTP authentication. To use automatic HTTP secrets, set "
+        "allow_persistent_secrets = false before creating temporary secrets, or add secret_directory "
+        "to allowed_directories before disabling external access. Cause: " +
+        cause;
+    DUCKDB_LOG_WARNING(context, message);
+    ERPL_TRACE_WARN("HTTP_AUTH", message);
+}
+
+std::string PersistentSecretsSkippedHint()
+{
+    if (!current_query_skipped_persistent_secrets) {
+        return {};
+    }
+    return " Note: persistent secrets could not be read while enable_external_access is false, so this "
+           "request was sent without automatic HTTP authentication. Set allow_persistent_secrets = false "
+           "before creating temporary secrets, or add secret_directory to allowed_directories before "
+           "disabling external access.";
 }
 
 void RequireAccessTo(const http::Origin &origin)

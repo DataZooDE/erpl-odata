@@ -27,6 +27,8 @@ redacted.
 | Job hangs at the first call | Interactive OAuth (`authorization_code`, Datasphere default) waiting for a browser | Use a `client_credentials` secret |
 | *"... points at '<host>'. This service's OAuth token audience is fixed ..."* | Business Central / Datasphere pointed at a non-standard host | Fix the environment / tenant, or for a deliberate proxy `SET erpl_unsafe_allow_custom_service_urls = 'I_UNDERSTAND_THIS_SENDS_TOKENS_ELSEWHERE'` |
 | SAC 401 after some time | SAC access tokens are short-lived | Refresh the token and recreate the secret |
+| 401/403 with `enable_external_access = false` (*"persistent secrets could not be read"*) | Unreadable `*.duckdb_secret` files blocked DuckDB's `LookupSecret` (shadowing temp HTTP secrets too) | Set `allow_persistent_secrets = false` before creating temporary secrets, or add `secret_directory` to `allowed_directories` before disabling external access |
+| *"Cannot set non-empty erpl_odata_allowed_origins when enable_external_access is disabled"* | Allowlist was set after disabling external access | Run `SET erpl_odata_allowed_origins = ['https://...']` **before** `SET enable_external_access = false` |
 
 ## TLS
 

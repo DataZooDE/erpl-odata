@@ -48,10 +48,10 @@ duckdb::InvalidInputException ConvertHttpErrorToUserFriendly(const std::runtime_
             "Use " + discovery_function + " to discover available entity sets.");
     } else if (error_msg.find("HTTP 401") != std::string::npos) {
         return duckdb::InvalidInputException("Authentication failed for " + service_type + " service at: " + url + 
-            ". Please check your credentials in the secret.");
+            ". Please check your credentials in the secret." + erpl_odata::PersistentSecretsSkippedHint());
     } else if (error_msg.find("HTTP 403") != std::string::npos) {
         return duckdb::InvalidInputException("Access forbidden to " + service_type + " service at: " + url + 
-            ". Please check if your user has permission to access this service.");
+            ". Please check if your user has permission to access this service." + erpl_odata::PersistentSecretsSkippedHint());
     } else if (error_msg.find("Connection failed") != std::string::npos) {
         return duckdb::InvalidInputException("Failed to connect to " + service_type + " service at: " + url + 
             ". Please check if the server is running and accessible.");

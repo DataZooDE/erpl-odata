@@ -989,11 +989,13 @@ ODataClientFactory::ProbeResult ODataClientFactory::ProbeUrlInternal(
                 break;
             case 401:
                 ss << "Authentication failed for OData service at: " << safe_url
-                   << " (HTTP 401 - check your credentials in the secret)";
+                   << " (HTTP 401 - check your credentials in the secret)"
+                   << erpl_odata::PersistentSecretsSkippedHint();
                 break;
             case 403:
                 ss << "Access forbidden to OData service at: " << safe_url
-                   << " (HTTP 403 - check if your user has permission to access this service)";
+                   << " (HTTP 403 - check if your user has permission to access this service)"
+                   << erpl_odata::PersistentSecretsSkippedHint();
                 break;
             case 404:
                 ss << "OData service not found at: " << safe_url
