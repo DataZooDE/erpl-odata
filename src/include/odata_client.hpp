@@ -9,6 +9,7 @@
 #include <thread>
 #include <type_traits>
 
+#include "charset_converter.hpp"
 #include "http_send.hpp"
 #include "odata_edm.hpp"
 #include "odata_content.hpp"
@@ -33,6 +34,61 @@ inline bool ShouldRetryStatus(int32_t status_code)
 // Extracted from the request paths so the "transport failed, no response at all" branch stays
 // reachable in unit tests: the concrete HttpSender offers no virtual seam to inject a
 // null-returning stub through.
+inline std::string RedactUrlQueryForMessage(const std::string& raw_url)
+{
+    const auto qpos = raw_url.find('?');
+    if (qpos == std::string::npos) {
+        return SummariseUrlForMessage(raw_url);
+    }
+    const auto base = raw_url.substr(0, qpos);
+    const auto query = raw_url.substr(qpos + 1);
+    std::ostringstream out;
+    out << base << "?";
+    bool first = true;
+    size_t pos = 0;
+    while (pos <= query.size()) {
+        const auto amp = query.find('&', pos);
+        const auto pair = (amp == std::string::npos) ? query.substr(pos) : query.substr(pos, amp - pos);
+        if (!pair.empty()) {
+            if (!first) out << "&";
+            first = false;
+            const auto eq = pair.find('=');
+            const auto key = (eq == std::string::npos) ? pair : pair.substr(0, eq);
+            std::string lower_key;
+            lower_key.reserve(key.size());
+            for (char ch : key) {
+                const char lc = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                lower_key.push_back(lc == '-' ? '_' : lc);
+            }
+            const bool sensitive =
+                lower_key.find("token") != std::string::npos ||
+                lower_key.find("secret") != std::string::npos ||
+                lower_key.find("password") != std::string::npos ||
+                lower_key.find("passwd") != std::string::npos ||
+                lower_key.find("api_key") != std::string::npos ||
+                lower_key.find("apikey") != std::string::npos ||
+                lower_key.find("subscription_key") != std::string::npos ||
+                lower_key.find("credential") != std::string::npos ||
+                lower_key == "key" ||
+                lower_key == "sig" ||
+                lower_key == "signature" ||
+                lower_key == "sas" ||
+                lower_key == "auth" ||
+                lower_key == "authorization";
+            if (eq == std::string::npos) {
+                out << key;
+            } else if (sensitive) {
+                out << key << "=***";
+            } else {
+                out << pair;
+            }
+        }
+        if (amp == std::string::npos) break;
+        pos = amp + 1;
+    }
+    return SummariseUrlForMessage(out.str());
+}
+
 inline void ThrowIfNoResponse(const HttpResponse* http_response, const std::string& request_url)
 {
     if (http_response != nullptr) {
@@ -40,10 +96,9 @@ inline void ThrowIfNoResponse(const HttpResponse* http_response, const std::stri
     }
 
     std::stringstream ss;
-    ss << "No response from OData service at: " << request_url << std::endl;
+    ss << "No response from OData service at: " << RedactUrlQueryForMessage(request_url) << std::endl;
     ss << "The request failed before any response was received "
-       << "(check DNS resolution, network connectivity, proxy and TLS settings)." << std::endl;
-    ss << cpptrace::generate_trace(0, 10).to_string() << std::endl;
+       << "(check DNS resolution, network connectivity, proxy and TLS settings).";
     throw std::runtime_error(ss.str());
 }
 
@@ -67,11 +122,16 @@ public:
 
         ERPL_TRACE_DEBUG("ODATA_RESPONSE", "Parsing HTTP response content");
         ERPL_TRACE_DEBUG("ODATA_RESPONSE", "Content type: " + http_response->ContentType());
-        ERPL_TRACE_DEBUG("ODATA_RESPONSE", "Content size: " + std::to_string(http_response->Content().length()) + " bytes");
-        
-        // For now, use default v4 version - the derived classes will override this
-        parsed_content = CreateODataContent(http_response->Content(), ODataVersion::V4);
-        
+        ERPL_TRACE_DEBUG("ODATA_RESPONSE", "Content size: " + std::to_string(http_response->RawBytes().length()) + " bytes");
+
+        erpl_odata::CharsetConverter conv(http_response->ContentType());
+        if (!conv.needsConversion()) {
+            parsed_content = CreateODataContent(http_response->RawBytes(), GetResponseODataVersion());
+        } else {
+            auto converted = conv.convert(http_response->RawBytes());
+            parsed_content = CreateODataContent(converted, GetResponseODataVersion());
+        }
+
         ERPL_TRACE_DEBUG("ODATA_RESPONSE", "Successfully parsed content");
         return parsed_content;
     }
@@ -80,6 +140,8 @@ protected:
     std::unique_ptr<HttpResponse> http_response;
     std::shared_ptr<TContent> parsed_content;
 
+    virtual ODataVersion GetResponseODataVersion() const { return ODataVersion::V4; }
+
 private:
     virtual std::shared_ptr<TContent> CreateODataContent(const std::string& content, ODataVersion odata_version) = 0;
 };
@@ -87,6 +149,9 @@ private:
 class ODataEntitySetResponse : public ODataResponse<ODataEntitySetContent> {
 public:
     ODataEntitySetResponse(std::unique_ptr<HttpResponse> http_response, ODataVersion odata_version = ODataVersion::V4);
+    ODataEntitySetResponse(std::unique_ptr<HttpResponse> http_response,
+                           std::shared_ptr<yyjson_doc> parsed_doc,
+                           ODataVersion odata_version);
     virtual ~ODataEntitySetResponse() = default; 
         
     std::string MetadataContextUrl();
@@ -97,8 +162,17 @@ public:
     
     // Expose raw response content for downstream processing (e.g., expand extraction)
     std::string RawContent() const { return http_response->Content(); }
+    //! Zero-copy access to the raw bytes when no charset conversion is needed.
+    const std::string &RawBytes() const { return http_response->RawBytes(); }
+    void ReleaseRawContent() {
+        if (http_response) {
+            http_response->ReleaseContent();
+        }
+    }
     
     ODataVersion GetODataVersion() const { return odata_version; }
+protected:
+    ODataVersion GetResponseODataVersion() const override { return odata_version; }
 private:
     std::shared_ptr<ODataEntitySetContent> CreateODataContent(const std::string& content, ODataVersion odata_version) override;
     
@@ -116,6 +190,8 @@ public:
     std::vector<ODataEntitySetReference> EntitySets();
     
     ODataVersion GetODataVersion() const { return odata_version; }
+protected:
+    ODataVersion GetResponseODataVersion() const override { return odata_version; }
 private:
     std::shared_ptr<ODataServiceContent> CreateODataContent(const std::string& content, ODataVersion odata_version) override;
     
@@ -204,10 +280,11 @@ public:
 
         auto content = metadata_response->Content();
         auto edmx = Edmx::FromXml(content);
-        
-        // Auto-detect version from metadata if not already set
+
+        // Auto-detect version straight from the EDMX we just parsed instead of calling
+        // DetectODataVersion() before caching (which missed EdmCache and fetched $metadata twice).
         if (odata_version == ODataVersion::UNKNOWN) {
-            DetectODataVersion();
+            odata_version = edmx.GetVersion();
         }
 
         EdmCache::GetInstance().Set(metadata_url, edmx);
@@ -261,6 +338,9 @@ public:
     // service page differently than it otherwise would.
     void SetMaxPageSize(uint32_t max_page_size) { max_page_size_ = max_page_size; }
 
+    // True when the most recent DoMetadataHttpGet walked up parent paths after a 404.
+    bool LastMetadataWalkedUp() const { return last_metadata_walked_up_; }
+
     // Read back so the setting survives the places a client is re-minted mid-query:
     // CloneForScan gives each execution a private cursor, and predicate pushdown rebuilds
     // the client when it changes the URL. Anything not copied at those two sites is
@@ -286,6 +366,7 @@ protected:
     // than from resolveMetadataUrl(). Only the derived form is a cache that input
     // parameters can invalidate (GitHub #190).
     bool metadata_context_url_is_authoritative = false;
+    bool last_metadata_walked_up_ = false;
     idx_t page_requests = 0;          // Pages fetched via a next link on this client
     std::optional<uint32_t> max_page_size_;  // Prefer: odata.maxpagesize=N, when asked for
 
@@ -357,10 +438,10 @@ protected:
 
         if (http_response->Code() != 200) {
             std::stringstream ss;
-            ss << "Failed to get OData response from " << modified_url.ToString()
+            ss << "Failed to get OData response from " << RedactUrlQueryForMessage(modified_url.ToString())
                << ": HTTP " << http_response->Code() << std::endl;
-            ss << "Content: " << std::endl << http_response->Content() << std::endl;
-            ss << cpptrace::generate_trace(0, 10).to_string() << std::endl;
+            ss << "Content: " << std::endl
+               << odp_trace::TruncateBody(erpl_odata::RedactBody(http_response->Content()));
             throw std::runtime_error(ss.str());
         }
 
@@ -397,6 +478,7 @@ protected:
 
     std::unique_ptr<HttpResponse> DoMetadataHttpGet(const std::string& metadata_url_raw)
     {
+        last_metadata_walked_up_ = false;
         // Sanitize: strip any query from a $metadata URL (e.g., remove "$format=json")
         std::string sanitized_raw = metadata_url_raw;
         {
@@ -549,6 +631,7 @@ protected:
 
             // 404 only: the URL is wrong rather than the service unwell, so fall back one
             // level toward the service-root $metadata.
+            last_metadata_walked_up_ = true;
             current_svc_url = current_svc_url.PopPath();
             metadata_request = HttpRequest(HttpMethod::GET, HttpUrl::MergeWithBaseUrlIfRelative(current_svc_url, sanitized_raw));
             // The rebuilt request is what SendRequest receives on later attempts, so it
@@ -589,12 +672,12 @@ protected:
         
         std::stringstream ss;
         ss << "Failed to get OData metadata from "
-           << HttpUrl::MergeWithBaseUrlIfRelative(url, sanitized_raw).ToString();
+           << RedactUrlQueryForMessage(HttpUrl::MergeWithBaseUrlIfRelative(url, sanitized_raw).ToString());
         if (metadata_response != nullptr) {
             ss << " (HTTP " << metadata_response->Code() << ")";
             auto body = metadata_response->Content();
             if (!body.empty()) {
-                ss << "\nResponse: " << body.substr(0, 4000);
+                ss << "\nResponse: " << odp_trace::TruncateBody(erpl_odata::RedactBody(body));
             }
         } else {
             ss << ": no response received";
@@ -693,6 +776,9 @@ public:
         ProbeResult() : version(ODataVersion::UNKNOWN), is_service_root(false), normalized_url("") {}
     };
     
+    // Normalize query parameters and ensure $format=json is present, with control-char guard.
+    static HttpUrl NormalizeUrl(const std::string& url);
+
     // Single probe to determine content type and version
     // max_page_size is taken here, not applied to the client afterwards, because the probe
     // response IS page one: FromProbeResult buffers it, and for an unprojected read the URL
@@ -700,17 +786,28 @@ public:
     // probe therefore missed the first page entirely (GitHub #185).
     static ProbeResult ProbeUrl(const std::string& url, std::shared_ptr<HttpAuthParams> auth_params,
                                 std::optional<uint32_t> max_page_size = std::nullopt);
+
+    // Lightweight schema/service-root probe: requests $top=1 when no $top is already set so
+    // fallback probing never downloads an entire page. Do NOT buffer the returned body as
+    // page one of a scan when $top=1 was injected.
+    static ProbeResult ProbeUrlForSchema(const std::string& url, std::shared_ptr<HttpAuthParams> auth_params,
+                                         bool &injected_top_one);
     
     // Create appropriate client based on probe result
     static std::shared_ptr<ODataEntitySetClient> CreateEntitySetClient(const ProbeResult& result);
     static std::shared_ptr<ODataServiceClient> CreateServiceClient(const ProbeResult& result);
     
 private:
+    static ProbeResult ProbeUrlInternal(const std::string& url, std::shared_ptr<HttpAuthParams> auth_params,
+                                        std::optional<uint32_t> max_page_size, bool inject_top_one,
+                                        bool *did_inject_top_one);
+
     // Helper to detect OData version from response
     static ODataVersion DetectVersionFromResponse(const std::string& content, const std::string& content_type);
     
     // Helper to detect if response is a service root document
     static bool IsServiceRootResponse(const std::string& content);
+    static bool IsServiceRootRoot(yyjson_val* root);
 };
 
 } // namespace erpl_web

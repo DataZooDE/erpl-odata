@@ -35,8 +35,7 @@ TEST_CASE("expression table filters keep OData results and never fail a scan", "
         int64_t count;
         std::string expected_filter;
     };
-    const std::string in_filter = duckdb_compat::detail::HasLegacyFilterKind<duckdb::TableFilterType>::value
-                                      ? "" : "(c eq 1 or c eq 7)";
+    const std::string in_filter = "(c eq 1 or c eq 7)";
     const std::vector<Case> cases = {
         {"is_null", "Name IS NULL", {all[0]}, 1, ""},
         {"is_not_null", "Name IS NOT NULL", {all[1], all[2], all[3]}, 3, ""},

@@ -55,6 +55,18 @@ ODataEntitySetResponse::ODataEntitySetResponse(std::unique_ptr<HttpResponse> htt
     ERPL_TRACE_DEBUG("ODATA_RESPONSE", std::string("OData version: ") + (odata_version == ODataVersion::V2 ? "V2" : "V4"));
 }
 
+ODataEntitySetResponse::ODataEntitySetResponse(std::unique_ptr<HttpResponse> http_response,
+                                               std::shared_ptr<yyjson_doc> parsed_doc,
+                                               ODataVersion odata_version)
+    : ODataResponse(std::move(http_response))
+    , odata_version(odata_version)
+{
+    if (parsed_doc) {
+        auto content_obj = std::make_shared<ODataEntitySetJsonContent>(std::move(parsed_doc), odata_version);
+        parsed_content = std::move(content_obj);
+    }
+}
+
 std::string ODataEntitySetResponse::MetadataContextUrl()
 {
     return Content()->MetadataContextUrl();
@@ -197,25 +209,21 @@ std::shared_ptr<ODataEntitySetContent> ODataEntitySetResponse::CreateODataConten
     ERPL_TRACE_DEBUG("ODATA_CONTENT", "Content size: " + std::to_string(content.length()) + " bytes");
     
     if (ODataJsonContentMixin::IsJsonContentType(ContentType())) {
-        // Detection order (GitHub #77): the payload first, because what this decides is how to
-        // PARSE the body and the body is ground truth for that. The declared protocol version
-        // does not determine the JSON shape - OData v3 announces "DataServiceVersion: 3.0" for
-        // both the verbose format, which wraps rows in "d", and the minimalmetadata format,
-        // which uses a "value" array like v4. Then the headers, which are what actually helps
-        // when the body says nothing (empty, non-JSON, or an error document). Then the version
-        // the metadata document implied, carried by `odata_version`. Guessing V4 is the last
-        // resort, not the first.
-        auto detected_version = ODataJsonContentMixin::DetectODataVersionFromPayload(content);
+        // Detection order (GitHub #77): if the caller already gave us a known version
+        // (from EDMX or a prior parse), pass it straight through to avoid re-parsing the
+        // entire JSON payload just to inspect the wrapper key.
+        auto detected_version = odata_version;
+        if (detected_version == ODataVersion::UNKNOWN) {
+            detected_version = ODataJsonContentMixin::DetectODataVersionFromPayload(content);
+        }
         if (detected_version == ODataVersion::UNKNOWN) {
             detected_version = ODataJsonContentMixin::DetectODataVersionFromHeaders(http_response->headers);
         }
         if (detected_version == ODataVersion::UNKNOWN) {
-            detected_version = (odata_version != ODataVersion::UNKNOWN) ? odata_version : ODataVersion::V4;
+            detected_version = ODataVersion::V4;
         }
         ERPL_TRACE_DEBUG("ODATA_CONTENT", std::string("Resolved OData version for response: ") + (detected_version == ODataVersion::V2 ? "V2" : "V4"));
-        auto content_obj = std::make_shared<ODataEntitySetJsonContent>(content);
-        content_obj->SetODataVersion(detected_version);
-        return content_obj;
+        return std::make_shared<ODataEntitySetJsonContent>(content, detected_version);
     }
         
     ERPL_TRACE_ERROR("ODATA_CONTENT", "Unsupported content type: " + ContentType());
@@ -265,7 +273,18 @@ std::shared_ptr<ODataEntitySetResponse> ODataEntitySetClient::Get(bool get_next)
         }
 
         const auto previous_url = url.ToString();
-        auto resolved_next_url = HttpUrl::MergeWithBaseUrlIfRelative(url, next_url.value());
+        // Resolve dot-relative next links ("./", "../") against the containing directory
+        // per RFC 3986 §5.2.3 so e.g. OData V3 Northwind's
+        // "../northwind.svc/Customers?$skiptoken='ERNSH'" resolves cleanly instead of
+        // duplicating the service segment.
+        HttpUrl next_base = url;
+        const auto &nv = next_url.value();
+        const bool is_dot_rel = (nv.rfind("./", 0) == 0 || nv.rfind("../", 0) == 0);
+        const auto cur_path = url.Path();
+        if (is_dot_rel && !cur_path.empty() && cur_path.back() != '/') {
+            next_base = url.PopPath();
+        }
+        auto resolved_next_url = HttpUrl::MergeWithBaseUrlIfRelative(next_base, nv);
         if (resolved_next_url.ToString() == previous_url) {
             throw std::runtime_error(
                 "OData service returned a next link identical to the request that produced it, which would page "
@@ -300,21 +319,46 @@ std::shared_ptr<ODataEntitySetResponse> ODataEntitySetClient::Get(bool get_next)
         return nullptr;
     }
     
-    // Detect OData version from raw HTTP response content if not already known
-    if (odata_version == ODataVersion::UNKNOWN) {
-        auto content_str = http_response->Content();
-        if (ODataJsonContentMixin::IsJsonContentType(http_response->ContentType())) {
-            auto detected_version = ODataJsonContentMixin::DetectODataVersion(content_str, http_response->headers);
-            odata_version = detected_version;
-            std::string version_str = (odata_version == ODataVersion::V2 ? "V2" : "V4");
-            ERPL_TRACE_INFO("ODATA_CLIENT", "Detected OData version from response: " + version_str);
+    // Detect OData version from raw HTTP response content if not already known, reusing the
+    // single parsed yyjson_doc so we never parse a large page twice.
+    std::shared_ptr<yyjson_doc> pre_parsed_doc;
+    if (ODataJsonContentMixin::IsJsonContentType(http_response->ContentType())) {
+        erpl_odata::CharsetConverter conv(http_response->ContentType());
+        if (conv.needsConversion()) {
+            std::string utf8 = http_response->TakeUtf8Content();
+            pre_parsed_doc = std::shared_ptr<yyjson_doc>(
+                yyjson_read(utf8.c_str(), utf8.size(), 0), yyjson_doc_free);
+            http_response->content = std::move(utf8);
+            http_response->content_type = "application/json; charset=utf-8";
         } else {
-            ERPL_TRACE_WARN("ODATA_CLIENT", "Non-JSON content type, cannot detect OData version from response");
+            const auto &raw = http_response->RawBytes();
+            pre_parsed_doc = std::shared_ptr<yyjson_doc>(
+                yyjson_read(raw.c_str(), raw.size(), 0), yyjson_doc_free);
         }
+        if (pre_parsed_doc) {
+            auto payload_version =
+                ODataJsonContentMixin::DetectODataVersionFromRoot(yyjson_doc_get_root(pre_parsed_doc.get()));
+            if (payload_version != ODataVersion::UNKNOWN) {
+                odata_version = payload_version;
+            }
+        }
+        if (odata_version == ODataVersion::UNKNOWN) {
+            auto detected_version = ODataJsonContentMixin::DetectODataVersionFromHeaders(http_response->headers);
+            odata_version = (detected_version != ODataVersion::UNKNOWN) ? detected_version : ODataVersion::V4;
+            ERPL_TRACE_INFO("ODATA_CLIENT", "Detected OData version from response: " +
+                                                std::string(odata_version == ODataVersion::V2 ? "V2" : "V4"));
+        }
+    } else if (odata_version == ODataVersion::UNKNOWN) {
+        ERPL_TRACE_WARN("ODATA_CLIENT", "Non-JSON content type, cannot detect OData version from response");
     }
-    
+
     ERPL_TRACE_DEBUG("ODATA_CLIENT", "Creating OData response object");
-    current_response = std::make_shared<ODataEntitySetResponse>(std::move(http_response), odata_version);
+    if (pre_parsed_doc) {
+        current_response = std::make_shared<ODataEntitySetResponse>(
+            std::move(http_response), std::move(pre_parsed_doc), odata_version);
+    } else {
+        current_response = std::make_shared<ODataEntitySetResponse>(std::move(http_response), odata_version);
+    }
     
     ERPL_TRACE_DEBUG("ODATA_CLIENT", "Successfully created OData response");
     
@@ -468,9 +512,10 @@ EntitySet ODataEntitySetClient::GetCurrentEntitySetType()
     ERPL_TRACE_DEBUG("ODATA_CLIENT", "Final entity set name: " + entity_set_name);
     
     // If still empty, use metadata to find the single entity set name if unique
+    std::optional<Edmx> fetched_edmx;
     if (entity_set_name.empty()) {
-        auto edmx_probe = GetMetadata();
-        auto sets = edmx_probe.FindEntitySets();
+        fetched_edmx = GetMetadata();
+        auto sets = fetched_edmx->FindEntitySets();
         if (sets.size() == 1) {
             entity_set_name = sets[0].name;
             ERPL_TRACE_DEBUG("ODATA_CLIENT", "Resolved single entity set from metadata: " + entity_set_name);
@@ -511,8 +556,9 @@ EntitySet ODataEntitySetClient::GetCurrentEntitySetType()
             }
         }
     }
-    auto edmx = GetMetadata();
-    auto entity_set_type = edmx.FindEntitySet(entity_set_name);
+    auto entity_set_type = fetched_edmx.has_value()
+                               ? fetched_edmx->FindEntitySet(entity_set_name)
+                               : GetMetadata().FindEntitySet(entity_set_name);
     return entity_set_type;
 }
 
@@ -690,6 +736,9 @@ std::shared_ptr<ODataServiceResponse> ODataServiceClient::Get(bool get_next)
 
 std::string ODataServiceClient::GetMetadataContextUrl()
 {
+    if (!metadata_context_url.empty()) {
+        return metadata_context_url;
+    }
     Get();
     return current_response->MetadataContextUrl();
 }
@@ -698,23 +747,35 @@ Edmx ODataServiceClient::GetMetadata()
 {
     ERPL_TRACE_INFO("ODATA_CLIENT", "ODataServiceClient::GetMetadata() called - handling V2/V4 compatibility");
     
-    // Try to get the metadata context URL from service root first
+    // Prefer an already-set authoritative metadata URL directly so we never issue a
+    // service-root data GET before $metadata (and never send a 2nd request on 401/403).
     std::string metadata_url;
-    try {
-        metadata_url = GetMetadataContextUrl();
-    } catch (const std::exception& e) {
-        // If service root fails (e.g., V2 service with V4 headers), fall back to direct $metadata URL
-        ERPL_TRACE_WARN("ODATA_CLIENT", "Service root request failed: " + std::string(e.what()) + ", falling back to direct $metadata URL");
-        metadata_url = url.ToString();
-        if (!metadata_url.empty() && metadata_url.back() != '/') {
-            metadata_url += "/";
+    if (!metadata_context_url.empty()) {
+        metadata_url = metadata_context_url;
+    } else {
+        try {
+            metadata_url = GetMetadataContextUrl();
+        } catch (const std::exception& e) {
+            const std::string msg = e.what();
+            if (msg.find("HTTP 401") != std::string::npos || msg.find("HTTP 403") != std::string::npos) {
+                throw;
+            }
+            // If service root fails (e.g., V2 service with V4 headers), fall back to direct $metadata URL
+            ERPL_TRACE_WARN("ODATA_CLIENT", "Service root request failed: " + msg + ", falling back to direct $metadata URL");
+            metadata_url = url.ToString();
+            if (!metadata_url.empty() && metadata_url.back() != '/') {
+                metadata_url += "/";
+            }
+            metadata_url += "$metadata";
         }
-        metadata_url += "$metadata";
     }
     
     // Check cache first
     auto cached_edmx = EdmCache::GetInstance().Get(metadata_url);
     if (cached_edmx) {
+        if (metadata_context_url.empty()) {
+            metadata_context_url = metadata_url;
+        }
         return *cached_edmx;
     }
 
@@ -729,6 +790,9 @@ Edmx ODataServiceClient::GetMetadata()
         ERPL_TRACE_INFO("ODATA_CLIENT", "Detected OData version from metadata: " + std::string(odata_version == ODataVersion::V2 ? "V2" : "V4"));
     }
 
+    if (metadata_context_url.empty()) {
+        metadata_context_url = metadata_url;
+    }
     EdmCache::GetInstance().Set(metadata_url, edmx);
     return edmx;
 }
@@ -737,19 +801,10 @@ Edmx ODataServiceClient::GetMetadata()
 // ODataClientFactory Implementation
 // -------------------------------------------------------------------------------------------------
 
-ODataClientFactory::ProbeResult ODataClientFactory::ProbeUrl(const std::string& url, std::shared_ptr<HttpAuthParams> auth_params, std::optional<uint32_t> max_page_size)
+HttpUrl ODataClientFactory::NormalizeUrl(const std::string& url)
 {
-    ERPL_TRACE_DEBUG("ODATA_FACTORY", "Probing URL: " + url);
-    
-    // Create HTTP client with URL encoding disabled for OData (V2 & V4)
-    HttpParams http_params;
-    http_params.url_encode = false;
-    auto http_client = std::make_shared<HttpSender>(http_params);
-    
-    // Normalize URL: preserve existing query parameters and ensure $format=json is present
     HttpUrl normalized_url(url);
 
-    // Rebuild query to preserve keys and encode $filter values
     try {
         auto qmark = url.find('?');
         if (qmark != std::string::npos && qmark + 1 < url.size()) {
@@ -766,7 +821,6 @@ ODataClientFactory::ProbeResult ODataClientFactory::ProbeUrl(const std::string& 
                 std::string raw_key = (eq == std::string::npos) ? param : param.substr(0, eq);
                 std::string raw_value = (eq == std::string::npos) ? std::string("") : param.substr(eq + 1);
 
-                // Decode key and canonicalize common aliases
                 std::string decoded_key = ODataUrlCodec::decodeQueryValue(raw_key);
                 if (!decoded_key.empty() && decoded_key.rfind("%24", 0) == 0) {
                     decoded_key = std::string("$") + decoded_key.substr(3);
@@ -790,17 +844,9 @@ ODataClientFactory::ProbeResult ODataClientFactory::ProbeUrl(const std::string& 
                     decoded_key = "$format";
                 }
 
-                // Decode the value, then re-encode it for the option it belongs to. Passing
-                // raw_value through was the same defect as in the predicate pushdown: the
-                // value has been decoded for inspection, and emitting the original bytes
-                // for everything except $filter meant a caller's %20 survived here but was
-                // mangled by whichever site rebuilt the query next. One encoder, both
-                // sites. See GitHub #227.
                 std::string decoded_value = ODataUrlCodec::decodeQueryValue(raw_value);
                 std::string final_value =
                     ODataUrlCodec::encodeQueryValueForOption(decoded_key, decoded_value);
-
-                // If we failed to decode a meaningful key, keep the raw key to avoid losing information
                 std::string final_key = decoded_key.empty() ? raw_key : decoded_key;
                 kv_pairs.emplace_back(final_key, final_value);
             }
@@ -821,23 +867,8 @@ ODataClientFactory::ProbeResult ODataClientFactory::ProbeUrl(const std::string& 
         // If anything goes wrong during query normalization, fall back to original
     }
 
-    // Ensure JSON format is present (idempotent)
     ODataUrlCodec::ensureJsonFormat(normalized_url);
-    
-    // This request is built here and never goes through ODataClient::DoHttpGet, so it
-    // needs its own check - the claim that DoHttpGet is "the single point every OData
-    // request passes through" was false for exactly this function. The URL is the
-    // CALLER's, so control characters only, matching that choke point.
-    // Scheme, host and port included, not just the path and query. #229 added this check
-    // with ToPathQuery() alone and #230 widened its two siblings without widening this one -
-    // the same narrowing, fixed at two of three sites. The host goes out in the Host header
-    // and, behind a proxy, in the request line.
-    //
-    // The URL is the CALLER's here, so control characters only. A raw space is no longer
-    // something this code produces (#227 made both query rebuilds encode on the way out),
-    // but the check stays deliberately narrow: a caller's own URL is not the place to be
-    // strict about a character that cannot forge a header. Service-supplied links are held
-    // to IsWireSafeUrl, which refuses spaces too, at their own seams.
+
     const auto probe_target = WireTargetOf(normalized_url);
     if (!HasNoControlCharacters(probe_target)) {
         throw duckdb::IOException(
@@ -845,75 +876,166 @@ ODataClientFactory::ProbeResult ODataClientFactory::ProbeUrl(const std::string& 
             SummariseUrlForMessage(probe_target));
     }
 
-    // Make a single HTTP request to probe the content
-    auto http_request = HttpRequest(HttpMethod::GET, normalized_url);
-    
+    return normalized_url;
+}
+
+ODataClientFactory::ProbeResult ODataClientFactory::ProbeUrl(
+    const std::string& url,
+    std::shared_ptr<HttpAuthParams> auth_params,
+    std::optional<uint32_t> max_page_size)
+{
+    return ProbeUrlInternal(url, std::move(auth_params), max_page_size, false, nullptr);
+}
+
+ODataClientFactory::ProbeResult ODataClientFactory::ProbeUrlForSchema(
+    const std::string& url,
+    std::shared_ptr<HttpAuthParams> auth_params,
+    bool &injected_top_one)
+{
+    injected_top_one = false;
+    return ProbeUrlInternal(url, std::move(auth_params), std::nullopt, true, &injected_top_one);
+}
+
+ODataClientFactory::ProbeResult ODataClientFactory::ProbeUrlInternal(
+    const std::string& url,
+    std::shared_ptr<HttpAuthParams> auth_params,
+    std::optional<uint32_t> max_page_size,
+    bool inject_top_one,
+    bool *did_inject_top_one)
+{
+    ERPL_TRACE_DEBUG("ODATA_FACTORY", "Probing URL: " + url);
+
+    HttpParams http_params;
+    http_params.url_encode = false;
+    auto http_client = std::make_shared<HttpSender>(http_params);
+
+    HttpUrl normalized_url = NormalizeUrl(url);
+    HttpUrl request_url = normalized_url;
+
+    const auto req_path = request_url.Path();
+    const bool path_ends_slash = !req_path.empty() && req_path.back() == '/';
+    // Inspect ONLY the last path segment for '(' so collection navigation paths such as
+    // Orders(1)/Items still receive $top=1 during schema fallback probing.
+    const auto last_slash_pos = req_path.find_last_of('/');
+    const auto last_seg = (last_slash_pos == std::string::npos) ? req_path : req_path.substr(last_slash_pos + 1);
+    const bool looks_like_keyed_entity = (last_seg.find('(') != std::string::npos);
+    bool injected_here = false;
+    if (inject_top_one && !path_ends_slash && !looks_like_keyed_entity) {
+        const auto q = request_url.Query();
+        const bool has_top = (q.find("$top=") != std::string::npos) ||
+                             (q.find("%24top=") != std::string::npos) ||
+                             (q.find("&top=") != std::string::npos) ||
+                             (q.find("?top=") != std::string::npos);
+        if (!has_top) {
+            request_url.Query(q.empty() ? "?$top=1" : (q + "&$top=1"));
+            injected_here = true;
+            if (did_inject_top_one) {
+                *did_inject_top_one = true;
+            }
+        }
+    }
+
+    auto http_request = HttpRequest(HttpMethod::GET, request_url);
+
     // Don't add OData version headers for the probe - let the service respond naturally
     if (auth_params != nullptr) {
         http_request.AuthHeadersFromParams(*auth_params);
     }
 
-    // The probe body becomes page one, so the caller's page-size preference has to travel
-    // with it or the first page is fetched at the service's default size (GitHub #185).
     if (max_page_size.has_value()) {
         http_request.headers["Prefer"] =
             "odata.maxpagesize=" + std::to_string(max_page_size.value());
     }
-    
+
     auto http_response = http_client->SendRequest(http_request);
-    
+
+    // Some non-collection targets (single-valued navigation properties, service roots without
+    // .svc or trailing '/') reject $top with HTTP 400 or 501. Retry once without the injected
+    // $top=1. Never retry 401/403 or any caller-supplied $top.
+    if (injected_here && http_response != nullptr &&
+        (http_response->Code() == 400 || http_response->Code() == 501)) {
+        ERPL_TRACE_WARN("ODATA_FACTORY",
+                        "Probe with injected $top=1 returned HTTP " + std::to_string(http_response->Code()) +
+                        "; retrying once without $top");
+        if (did_inject_top_one) {
+            *did_inject_top_one = false;
+        }
+        HttpRequest retry_request(HttpMethod::GET, normalized_url);
+        if (auth_params != nullptr) {
+            retry_request.AuthHeadersFromParams(*auth_params);
+        }
+        if (max_page_size.has_value()) {
+            retry_request.headers["Prefer"] =
+                "odata.maxpagesize=" + std::to_string(max_page_size.value());
+        }
+        http_response = http_client->SendRequest(retry_request);
+    }
+
     if (http_response == nullptr || http_response->Code() != 200) {
         std::stringstream ss;
         int status_code = http_response ? http_response->Code() : 0;
-        
-        // Provide more specific error messages based on HTTP status code
+        const std::string safe_url = RedactUrlQueryForMessage(url);
+
         switch (status_code) {
             case 0:
-                ss << "Failed to connect to OData service at: " << url 
+                ss << "Failed to connect to OData service at: " << safe_url
                    << " (Connection failed - check if the server is running and accessible)";
                 break;
             case 401:
-                ss << "Authentication failed for OData service at: " << url 
+                ss << "Authentication failed for OData service at: " << safe_url
                    << " (HTTP 401 - check your credentials in the secret)";
                 break;
             case 403:
-                ss << "Access forbidden to OData service at: " << url 
+                ss << "Access forbidden to OData service at: " << safe_url
                    << " (HTTP 403 - check if your user has permission to access this service)";
                 break;
             case 404:
-                ss << "OData service not found at: " << url 
+                ss << "OData service not found at: " << safe_url
                    << " (HTTP 404 - check if the URL path is correct, especially the entity set name)";
                 break;
             case 500:
-                ss << "Internal server error from OData service at: " << url 
+                ss << "Internal server error from OData service at: " << safe_url
                    << " (HTTP 500 - the SAP system encountered an error)";
                 break;
             default:
-                ss << "Failed to access OData service at: " << url 
+                ss << "Failed to access OData service at: " << safe_url
                    << " (HTTP " << status_code << " - unexpected server response)";
                 break;
         }
-        
+
         throw std::runtime_error(ss.str());
     }
-    
-    std::string content = http_response->Content();
+
     std::string content_type = http_response->ContentType();
-    
-    // Detect OData version from response
-    ODataVersion version = DetectVersionFromResponse(content, content_type);
-    
-    // Detect if this is a service root document
-    bool is_service_root = IsServiceRootResponse(content);
-    
-    ERPL_TRACE_INFO("ODATA_FACTORY", "Probe result - Version: " + std::to_string(static_cast<int>(version)) + 
+    std::string content = http_response->TakeUtf8Content();
+
+    // Parse JSON once for both version detection and service-root detection.
+    ODataVersion version = ODataVersion::UNKNOWN;
+    bool is_service_root = false;
+    if (!content.empty()) {
+        auto doc = std::shared_ptr<yyjson_doc>(
+            yyjson_read(content.c_str(), content.length(), 0), yyjson_doc_free);
+        if (doc) {
+            auto root = yyjson_doc_get_root(doc.get());
+            version = ODataJsonContentMixin::DetectODataVersionFromRoot(root);
+            is_service_root = IsServiceRootRoot(root);
+        }
+    }
+    if (version == ODataVersion::UNKNOWN) {
+        version = ODataJsonContentMixin::DetectODataVersionFromHeaders(http_response->headers);
+    }
+    if (version == ODataVersion::UNKNOWN) {
+        version = ODataVersion::V4;
+    }
+
+    ERPL_TRACE_INFO("ODATA_FACTORY", "Probe result - Version: " + std::to_string(static_cast<int>(version)) +
                      ", IsServiceRoot: " + (is_service_root ? "true" : "false"));
     ERPL_TRACE_INFO("ODATA_FACTORY", "Content preview: " + content.substr(0, 200) + "...");
-    
+
     ProbeResult result;
     result.version = version;
     result.is_service_root = is_service_root;
-    result.initial_content = content;
+    result.initial_content = std::move(content);
     result.normalized_url = normalized_url;
     result.auth_params = auth_params;
     return result;
@@ -975,99 +1097,75 @@ ODataVersion ODataClientFactory::DetectVersionFromResponse(const std::string& co
 
 bool ODataClientFactory::IsServiceRootResponse(const std::string& content)
 {
-    // Check for service root document patterns
-    // Service root documents contain entity set references, not actual entity data
-    // V4: has "value" array with objects that have "name" and "url" properties
-    // V2: has "d" object with "results" array containing entity set references
-    
     try {
         auto doc = yyjson_read(content.c_str(), content.length(), 0);
         if (!doc) {
             return false;
         }
-        
-        auto root = yyjson_doc_get_root(doc);
-        if (!root) {
-            yyjson_doc_free(doc);
-            return false;
-        }
-        
-        // V4 service root: has "value" array with entity set references
-        auto value_arr = yyjson_obj_get(root, "value");
-        if (value_arr && yyjson_is_arr(value_arr)) {
-            // Check if this is a service root by looking at the first item
-            auto first_item = yyjson_arr_get_first(value_arr);
-            if (first_item && yyjson_is_obj(first_item)) {
-                // Service root items have "name" and "url" properties
-                // Entity set items have actual entity properties
-                bool has_name = yyjson_obj_get(first_item, "name") != nullptr;
-                bool has_url = yyjson_obj_get(first_item, "url") != nullptr;
-                
-                // If it has name/url, it's likely a service root
-                if (has_name && has_url) {
-                    yyjson_doc_free(doc);
-                    return true;
-                }
-            }
-        }
-        
-        // V2 service root: has "d" with "EntitySets" array of strings
-        auto d_obj = yyjson_obj_get(root, "d");
-        if (d_obj && yyjson_is_obj(d_obj)) {
-            auto entity_sets_arr = yyjson_obj_get(d_obj, "EntitySets");
-            if (entity_sets_arr && yyjson_is_arr(entity_sets_arr)) {
-                // V2 service root has EntitySets array with string values
-                auto first_item = yyjson_arr_get_first(entity_sets_arr);
-                if (first_item && yyjson_is_str(first_item)) {
-                    // If EntitySets contains string values, it's a V2 service root
-                    yyjson_doc_free(doc);
-                    return true;
-                }
-            }
-            
-            // Also check for V2 service root with "results" containing entity set references
-            auto results_arr = yyjson_obj_get(d_obj, "results");
-            if (results_arr && yyjson_is_arr(results_arr)) {
-                // Check if this is a service root by looking at the first item
-                auto first_item = yyjson_arr_get_first(results_arr);
-                if (first_item && yyjson_is_obj(first_item)) {
-                    // Service root items have "Name" and "Url" properties (V2 uses capital letters)
-                    bool has_name = yyjson_obj_get(first_item, "Name") != nullptr;
-                    bool has_url = yyjson_obj_get(first_item, "Url") != nullptr;
-                    
-                    // If it has Name/Url, it's likely a service root
-                    if (has_name && has_url) {
-                        yyjson_doc_free(doc);
-                        return true;
-                    }
-                }
-            }
-        }
-        
-        // Direct "results" array (V2 pattern)
-        auto results_arr = yyjson_obj_get(root, "results");
-        if (results_arr && yyjson_is_arr(results_arr)) {
-            // Check if this is a service root by looking at the first item
-            auto first_item = yyjson_arr_get_first(results_arr);
-            if (first_item && yyjson_is_obj(first_item)) {
-                // Service root items have "Name" and "Url" properties (V2 uses capital letters)
-                bool has_name = yyjson_obj_get(first_item, "Name") != nullptr;
-                bool has_url = yyjson_obj_get(first_item, "Url") != nullptr;
-                
-                // If it has Name/Url, it's likely a service root
-                if (has_name && has_url) {
-                    yyjson_doc_free(doc);
-                    return true;
-                }
-            }
-        }
-        
+        bool is_root = IsServiceRootRoot(yyjson_doc_get_root(doc));
         yyjson_doc_free(doc);
-        return false;
-        
+        return is_root;
     } catch (...) {
         return false;
     }
+}
+
+bool ODataClientFactory::IsServiceRootRoot(yyjson_val* root)
+{
+    if (!root || !yyjson_is_obj(root)) {
+        return false;
+    }
+
+    // V4 service root: has "value" array with entity set references
+    auto value_arr = yyjson_obj_get(root, "value");
+    if (value_arr && yyjson_is_arr(value_arr)) {
+        auto first_item = yyjson_arr_get_first(value_arr);
+        if (first_item && yyjson_is_obj(first_item)) {
+            bool has_name = yyjson_obj_get(first_item, "name") != nullptr;
+            bool has_url = yyjson_obj_get(first_item, "url") != nullptr;
+            if (has_name && has_url) {
+                return true;
+            }
+        }
+    }
+
+    // V2 service root: has "d" with "EntitySets" array of strings
+    auto d_obj = yyjson_obj_get(root, "d");
+    if (d_obj && yyjson_is_obj(d_obj)) {
+        auto entity_sets_arr = yyjson_obj_get(d_obj, "EntitySets");
+        if (entity_sets_arr && yyjson_is_arr(entity_sets_arr)) {
+            auto first_item = yyjson_arr_get_first(entity_sets_arr);
+            if (first_item && yyjson_is_str(first_item)) {
+                return true;
+            }
+        }
+        auto results_arr = yyjson_obj_get(d_obj, "results");
+        if (results_arr && yyjson_is_arr(results_arr)) {
+            auto first_item = yyjson_arr_get_first(results_arr);
+            if (first_item && yyjson_is_obj(first_item)) {
+                bool has_name = yyjson_obj_get(first_item, "Name") != nullptr;
+                bool has_url = yyjson_obj_get(first_item, "Url") != nullptr;
+                if (has_name && has_url) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    // Direct "results" array (V2 pattern)
+    auto results_arr = yyjson_obj_get(root, "results");
+    if (results_arr && yyjson_is_arr(results_arr)) {
+        auto first_item = yyjson_arr_get_first(results_arr);
+        if (first_item && yyjson_is_obj(first_item)) {
+            bool has_name = yyjson_obj_get(first_item, "Name") != nullptr;
+            bool has_url = yyjson_obj_get(first_item, "Url") != nullptr;
+            if (has_name && has_url) {
+                return true;
+            }
+        }
+    }
+
+    return false;
 }
 
 } // namespace erpl_web

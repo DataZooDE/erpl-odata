@@ -1,5 +1,7 @@
 #include "odata_predicate_pushdown_helper.hpp"
 #include "odata_url_helpers.hpp"
+#include "duckdb/common/types/time.hpp"
+#include <cstdio>
 #include <set>
 #include "duckdb/planner/filter/optional_filter.hpp"
 #include "tracing.hpp"
@@ -76,9 +78,22 @@ std::optional<std::string> FormatODataLiteral(const duckdb::Value &value, ODataV
 
     case duckdb::LogicalTypeId::TIME: {
         if (version == ODataVersion::V2) {
-            // V2 spells time as the duration form time'PT3H4M5S'; not emitted
-            // until it can be validated against a real service.
-            return std::nullopt;
+            const auto t = value.GetValue<duckdb::dtime_t>();
+            int32_t hour = 0, min = 0, sec = 0, micros = 0;
+            duckdb::Time::Convert(t, hour, min, sec, micros);
+            std::ostringstream oss;
+            oss << "time'PT" << hour << "H" << min << "M" << sec;
+            if (micros != 0) {
+                char frac[8];
+                snprintf(frac, sizeof(frac), "%06d", micros);
+                std::string frac_s(frac);
+                while (!frac_s.empty() && frac_s.back() == '0') {
+                    frac_s.pop_back();
+                }
+                oss << "." << frac_s;
+            }
+            oss << "S'";
+            return oss.str();
         }
         return value.ToString();
     }
@@ -572,10 +587,13 @@ std::string ODataPredicatePushdownHelper::BuildSelectClause(const std::vector<du
             continue;
         }
 
-        // Extract base field name from complex expressions.
-        // Pass output_pos (not schema index) so the resolver maps correctly.
+        // `column_ids` passed to ConsumeColumnSelection are full-schema indices (even when
+        // filter_prune=true reorders/shrinks output columns relative to scan_column_ids_).
+        // Index `all_column_names` directly rather than going through the filter-index resolver.
         std::string field_name;
-        if (column_name_resolver) {
+        if (column_ids[i] < all_column_names.size()) {
+            field_name = all_column_names[column_ids[i]];
+        } else if (column_name_resolver) {
             field_name = column_name_resolver(output_pos);
             if (field_name.empty()) {
                 ERPL_TRACE_ERROR("PREDICATE_PUSHDOWN", "Column name resolver returned empty string for output pos " + std::to_string(output_pos));
@@ -583,7 +601,8 @@ std::string ODataPredicatePushdownHelper::BuildSelectClause(const std::vector<du
                 continue;
             }
         } else {
-            field_name = all_column_names[column_ids[i]];
+            output_pos++;
+            continue;
         }
         
         // For OData $select, we need to use the base field name (before any path expressions)
@@ -782,7 +801,7 @@ auto RequiredParts(const duckdb::TableFilter &filter, int)
         return required;
     }
     bool hint = false;
-    for (const auto &child : expression.template Cast<duckdb::BoundConjunctionExpression>().GetChildren()) {
+    for (const auto &child : duckdb_compat::Children(expression.template Cast<duckdb::BoundConjunctionExpression>())) {
         if (EXPRESSION_FILTER::IsOptionalExpression(*child)) {
             hint = true;
         } else {
@@ -798,22 +817,97 @@ template <class EXPRESSION_FILTER>
 std::vector<duckdb::unique_ptr<duckdb::TableFilter>> RequiredParts(const duckdb::TableFilter &, long) {
     return {};
 }
+
+// DuckDB 2.0 wraps selectivity-based IN filters as optional(col IN (...)). Unwrap the
+// optional wrapper ONLY when the inner expression is a plain COMPARE_IN over constant
+// values (never dynamic/bloom/internal functions), so selective IN lists push to SAP $filter.
+template <class EXPRESSION_FILTER>
+auto TryUnwrapOptionalInExpression(const duckdb::TableFilter &filter, int)
+    -> decltype(EXPRESSION_FILTER::GetOptionalFilterChild(*filter.Cast<EXPRESSION_FILTER>().expr),
+                std::optional<std::pair<duckdb::unique_ptr<duckdb::TableFilter>, bool>>()) {
+    if (filter.filter_type != duckdb::TableFilterType::EXPRESSION_FILTER) {
+        return std::nullopt;
+    }
+    const duckdb::Expression *cur = filter.Cast<EXPRESSION_FILTER>().expr.get();
+    bool unwrapped = false;
+    while (cur != nullptr) {
+        auto child = EXPRESSION_FILTER::GetOptionalFilterChild(*cur);
+        if (!child) {
+            break;
+        }
+        unwrapped = true;
+        cur = child.get();
+    }
+    if (!unwrapped || cur == nullptr) {
+        return std::nullopt;
+    }
+    if (cur->GetExpressionClass() == duckdb::ExpressionClass::BOUND_OPERATOR &&
+        cur->GetExpressionType() == duckdb::ExpressionType::COMPARE_IN) {
+        const auto &op = cur->template Cast<duckdb::BoundOperatorExpression>();
+        const auto &children = duckdb_compat::Children(op);
+        if (children.size() > 1 && EXPRESSION_FILTER::IsSimpleFilterColumnRef(*children[0])) {
+            bool all_const = true;
+            for (size_t i = 1; i < children.size(); ++i) {
+                if (children[i]->GetExpressionClass() != duckdb::ExpressionClass::BOUND_CONSTANT) {
+                    all_const = false;
+                    break;
+                }
+            }
+            if (all_const) {
+                return std::make_pair(duckdb::make_uniq<EXPRESSION_FILTER>(cur->Copy()), true);
+            }
+        }
+    }
+    return std::nullopt;
+}
+template <class EXPRESSION_FILTER>
+std::optional<std::pair<duckdb::unique_ptr<duckdb::TableFilter>, bool>>
+TryUnwrapOptionalInExpression(const duckdb::TableFilter &, long) {
+    return std::nullopt;
+}
 } // namespace
 
 std::string ODataPredicatePushdownHelper::TranslateFilter(const duckdb::TableFilter &filter, const std::string &column_name) const {
+    bool complete = true;
+    return TranslateFilterStrict(filter, column_name, complete);
+}
+
+std::string ODataPredicatePushdownHelper::TranslateFilterStrict(const duckdb::TableFilter &filter, const std::string &column_name, bool &complete) const {
     ERPL_TRACE_DEBUG("PREDICATE_PUSHDOWN", "Translating filter for column '" + column_name + "' with filter type: " + std::to_string(static_cast<int>(filter.filter_type)));
 
-    // DuckDB 2.0 represents Top-N's advisory filters as expressions. DuckDB keeps
-    // the actual ORDER BY/LIMIT above this scan, so an optional expression need
-    // not be sent to the OData service.
+    // DuckDB 2.0 represents Top-N's advisory filters and selectivity-optional IN filters as
+    // optional expressions. Safely unwrap plain `optional: (col IN (...))` over constants;
+    // keep all other optional expressions skipped (they are not required for correctness).
     if (duckdb_compat::IsOptionalExpressionFilter(filter)) {
+        auto unwrapped_in = TryUnwrapOptionalInExpression<duckdb::ExpressionFilter>(filter, 0);
+        if (unwrapped_in.has_value()) {
+            try {
+                bool inner_complete = true;
+                auto res = TranslateFilterStrict(*unwrapped_in->first, column_name, inner_complete);
+                if (!inner_complete || res.empty()) {
+                    complete = false;
+                }
+                return res;
+            } catch (const duckdb::NotImplementedException &) {
+                complete = false;
+                // Advisory filter only (DuckDB keeps the residual check above the scan).
+                return "";
+            }
+        }
+        complete = false;
         return "";
     }
     const auto required = RequiredParts<duckdb::ExpressionFilter>(filter, 0);
     if (!required.empty()) {
+        // An optional conjunct was stripped from this AND expression.
+        complete = false;
         std::string combined;
         for (const auto &part : required) {
-            const auto translated = TranslateFilter(*part, column_name);
+            bool child_complete = true;
+            const auto translated = TranslateFilterStrict(*part, column_name, child_complete);
+            if (!child_complete || translated.empty()) {
+                complete = false;
+            }
             if (!translated.empty()) {
                 combined += (combined.empty() ? "(" : " and ") + translated;
             }
@@ -847,7 +941,8 @@ std::string ODataPredicatePushdownHelper::TranslateFilter(const duckdb::TableFil
     
     if (duckdb_compat::FilterKind::BLOOM_FILTER &&
         filter.filter_type == *duckdb_compat::FilterKind::BLOOM_FILTER) {
-        // Bloom is an advisory join pre-filter and may be omitted safely.
+        // Bloom is an advisory join pre-filter and may be omitted safely (not complete for $top).
+        complete = false;
         return "";
     }
 
@@ -866,57 +961,102 @@ std::string ODataPredicatePushdownHelper::TranslateFilter(const duckdb::TableFil
         case duckdb_compat::FilterKind::IS_NOT_NULL:
             result = column_name + " ne null";
             break;
-        case duckdb_compat::FilterKind::CONJUNCTION_AND:
-            result = TranslateConjunction(filter.Cast<duckdb_compat::ConjunctionAndFilter>(), column_name);
+        case duckdb_compat::FilterKind::CONJUNCTION_AND: {
+            const auto &conj = filter.Cast<duckdb_compat::ConjunctionAndFilter>();
+            std::vector<std::string> translated;
+            translated.reserve(conj.child_filters.size());
+            for (const auto &child : conj.child_filters) {
+                bool child_complete = true;
+                auto child_filter = TranslateFilterStrict(*child, column_name, child_complete);
+                if (!child_complete || child_filter.empty()) {
+                    complete = false;
+                }
+                if (!child_filter.empty()) {
+                    translated.push_back(std::move(child_filter));
+                }
+            }
+            if (translated.empty()) {
+                result = "";
+            } else {
+                std::stringstream ss;
+                ss << "(";
+                for (idx_t i = 0; i < translated.size(); ++i) {
+                    if (i > 0) ss << " and ";
+                    ss << translated[i];
+                }
+                ss << ")";
+                result = ss.str();
+            }
             break;
-        case duckdb_compat::FilterKind::CONJUNCTION_OR:
-            result = TranslateConjunction(filter.Cast<duckdb_compat::ConjunctionOrFilter>(), column_name);
+        }
+        case duckdb_compat::FilterKind::CONJUNCTION_OR: {
+            const auto &conj = filter.Cast<duckdb_compat::ConjunctionOrFilter>();
+            std::vector<std::string> translated;
+            translated.reserve(conj.child_filters.size());
+            for (const auto &child : conj.child_filters) {
+                bool child_complete = true;
+                auto child_filter = TranslateFilterStrict(*child, column_name, child_complete);
+                if (!child_complete) {
+                    // Record incompleteness so $top is withheld, but DO NOT discard a
+                    // non-empty required predicate inside the disjunction (e.g.
+                    // OR(AND(required, optional_bloom), required)).
+                    complete = false;
+                }
+                if (child_filter.empty()) {
+                    complete = false;
+                    result = "";
+                    translated.clear();
+                    break;
+                }
+                translated.push_back(std::move(child_filter));
+            }
+            if (!translated.empty()) {
+                std::stringstream ss;
+                ss << "(";
+                for (idx_t i = 0; i < translated.size(); ++i) {
+                    if (i > 0) ss << " or ";
+                    ss << translated[i];
+                }
+                ss << ")";
+                result = ss.str();
+            }
             break;
+        }
         case duckdb_compat::FilterKind::OPTIONAL_FILTER:
-            // DuckDB documents this kind as "executing filter is not required for query
-            // correctness" (duckdb/planner/table_filter.hpp), so it is always safe to skip
-            // and must never fail the query. A hash join pushes an optional filter wrapping
-            // a bloom filter into this slot; translating the child eagerly would reach the
-            // default: arm below and throw on an ordinary join.
             try {
-                result = TranslateFilter(*filter.Cast<duckdb_compat::OptionalFilter>().child_filter, column_name);
+                bool child_complete = true;
+                result = TranslateFilterStrict(*filter.Cast<duckdb_compat::OptionalFilter>().child_filter, column_name, child_complete);
+                if (!child_complete || result.empty()) {
+                    complete = false;
+                }
             } catch (const duckdb::NotImplementedException &) {
                 ERPL_TRACE_DEBUG("PREDICATE_PUSHDOWN",
                                  "Optional filter on column '" + column_name +
                                  "' has no OData translation; skipping it (it is not required for correctness)");
+                complete = false;
                 result = "";
             }
             break;
         case duckdb_compat::FilterKind::DYNAMIC_FILTER: {
-            // A dynamic filter is filled in by the Top-N optimizer only once the
-            // first rows have been seen. Until then filter_data->filter holds a
-            // placeholder sentinel (INT32_MIN and friends) that must never reach
-            // the server: pushing it returns zero rows, and because the filter
-            // was pushed there is no residual filter left to restore them.
-            // See GitHub #59.
             auto &filter_data = *filter.Cast<duckdb_compat::DynamicFilter>().filter_data;
-            // The lock is a mutex before 2.0 and an annotated_shared_mutex (a
-            // std::shared_mutex) in 2.0.0; lock_guard on its own type fits both.
             std::lock_guard<typename std::decay<decltype(filter_data.lock)>::type> filter_guard(filter_data.lock);
             auto snapshot = duckdb_compat::DynamicSnapshot(filter_data);
             if (!snapshot) {
                 ERPL_TRACE_DEBUG("PREDICATE_PUSHDOWN",
                                  "Dynamic filter for column '" + column_name +
                                  "' is not initialized yet; not pushing it down");
+                complete = false;
                 result = "";
                 break;
             }
             try {
                 result = TranslateConstantComparison(snapshot->second, snapshot->first, column_name);
             } catch (const duckdb::NotImplementedException &) {
-                // A dynamic filter is advisory by construction: the Top-N operator that
-                // produced it enforces the bound again above the scan. Failing here would
-                // abort a query that works today - ORDER BY <timestamptz col> LIMIT n - for
-                // a filter we are never required to push.
                 ERPL_TRACE_DEBUG("PREDICATE_PUSHDOWN",
                                  "Dynamic filter on column '" + column_name +
                                  "' has no OData translation; skipping it (it is not required "
                                  "for correctness)");
+                complete = false;
                 result = "";
             }
             break;
@@ -931,13 +1071,13 @@ std::string ODataPredicatePushdownHelper::TranslateFilter(const duckdb::TableFil
             error << "Unsupported filter type for OData translation: '" << filter_str << "'"
                   << " (" << filter_type_name << ")";
             ERPL_TRACE_ERROR("PREDICATE_PUSHDOWN", "Unsupported filter type: " + std::string(filter_type_name));
-            // Deliberately loud: DuckDB prunes some pushed filters from the
-            // residual plan, so silently dropping one can lose rows. Failing the
-            // query is preferable to returning a wrong answer.
             throw duckdb::NotImplementedException(error.str());
     }
     
     ERPL_TRACE_DEBUG("PREDICATE_PUSHDOWN", "Translated filter result: '" + result + "'");
+    if (result.empty()) {
+        complete = false;
+    }
     return result;
 }
 
@@ -1133,6 +1273,38 @@ std::string ODataPredicatePushdownHelper::SkipClause() const {
 
 std::string ODataPredicatePushdownHelper::ExpandClause() const {
     return expand_clause;
+}
+
+bool ODataPredicatePushdownHelper::CanPushAllFilters(duckdb::optional_ptr<duckdb::TableFilterSet> filters) const {
+    if (!filters || duckdb_compat::FilterCount(*filters) == 0) {
+        return true;
+    }
+    try {
+        bool all_translated = true;
+        duckdb_compat::ForEachFilter(*filters, [&](duckdb::idx_t filter_index, const duckdb::TableFilter &filter) {
+            if (!all_translated) {
+                return;
+            }
+            std::string column_name;
+            if (column_name_resolver) {
+                column_name = column_name_resolver(filter_index);
+            } else if (filter_index < all_column_names.size()) {
+                column_name = all_column_names[filter_index];
+            }
+            if (column_name.empty()) {
+                all_translated = false;
+                return;
+            }
+            bool filter_complete = true;
+            const auto rendered = TranslateFilterStrict(filter, column_name, filter_complete);
+            if (!filter_complete || rendered.empty()) {
+                all_translated = false;
+            }
+        });
+        return all_translated;
+    } catch (...) {
+        return false;
+    }
 }
 
 

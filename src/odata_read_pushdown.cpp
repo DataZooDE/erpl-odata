@@ -25,6 +25,13 @@ namespace erpl_web {
 
 void ODataReadBindData::ActivateColumns(
     const std::vector<duckdb::column_t> &column_ids) {
+  ActivateColumns(column_ids, {}, false);
+}
+
+void ODataReadBindData::ActivateColumns(
+    const std::vector<duckdb::column_t> &column_ids,
+    const std::vector<duckdb::idx_t> &projection_ids,
+    bool remove_filter_columns) {
     std::stringstream column_ids_str;
     for (auto &column_id : column_ids) {
         column_ids_str << column_id << ", ";
@@ -32,17 +39,34 @@ void ODataReadBindData::ActivateColumns(
   ERPL_TRACE_DEBUG("ODATA_READ_BIND",
                    duckdb::StringUtil::Format("Activating columns: %s",
                                               column_ids_str.str().c_str()));
-    
+
+    // Keep the full scanned column list (including filter-only columns when filter_prune=true)
+    // so TableFilterSet indices resolve to the right column names.
+    scan_column_ids_ = column_ids;
+
+    // Determine which slots are emitted in the output chunk and sent in $select.
+    std::vector<duckdb::column_t> output_source_ids;
+    if (remove_filter_columns && !projection_ids.empty()) {
+        output_source_ids.reserve(projection_ids.size());
+        for (auto proj_idx : projection_ids) {
+            if (proj_idx < column_ids.size()) {
+                output_source_ids.push_back(column_ids[proj_idx]);
+            }
+        }
+    } else {
+        output_source_ids = column_ids;
+    }
+
     // Row ids are not data columns, so they take no part in $select - but they DO occupy a
     // slot in the output chunk, so which slots they are must be remembered. COUNT(*) asks
     // for nothing but a row id; forgetting that made the emit path fall back to "output
     // slot j is data column j" and write the first column's string into a BIGINT row-id
     // vector. See GitHub #132.
     std::vector<duckdb::column_t> visible_ids;
-    visible_ids.reserve(column_ids.size());
-    output_column_is_row_id.assign(column_ids.size(), false);
-    for (size_t output_index = 0; output_index < column_ids.size(); ++output_index) {
-        const auto column_id = column_ids[output_index];
+    visible_ids.reserve(output_source_ids.size());
+    output_column_is_row_id.assign(output_source_ids.size(), false);
+    for (size_t output_index = 0; output_index < output_source_ids.size(); ++output_index) {
+        const auto column_id = output_source_ids[output_index];
         if (duckdb::IsRowIdColumnId(column_id)) {
             output_column_is_row_id[output_index] = true;
       ERPL_TRACE_DEBUG("ODATA_READ_BIND",
@@ -53,6 +77,7 @@ void ODataReadBindData::ActivateColumns(
     }
 
     active_column_ids = visible_ids;
+    stream_meta_ready_ = false;
     
     // Build the mapping from activated column index to original column name index
     activated_to_original_mapping.clear();
@@ -77,6 +102,8 @@ void ODataReadBindData::ActivateColumns(
     // types decide whether $select is safe at all (GitHub #86).
     PredicatePushdownHelper()->SetColumnSchema(GetResultNames(true),
                                                GetResultTypes(true));
+    // Re-bind the filter column resolver so TableFilterSet indices map via scan_column_ids_.
+    BindPredicateColumnResolver();
     PredicatePushdownHelper()->ConsumeColumnSelection(visible_ids);
     ERPL_TRACE_DEBUG("ODATA_READ_BIND",
                      duckdb::StringUtil::Format(
@@ -139,12 +166,84 @@ void ODataReadBindData::AddResultModifiers(
                    "AddResultModifiers is a no-op: LIMIT is not pushed to $top");
 }
 
+bool ODataReadBindData::UrlHasTopOrSkip() const {
+  if (!odata_client) {
+    return false;
+  }
+  const auto url = odata_client->Url();
+  const auto qpos = url.find('?');
+  if (qpos == std::string::npos) {
+    return false;
+  }
+  const auto query = url.substr(qpos + 1);
+  std::istringstream iss(query);
+  std::string param;
+  while (std::getline(iss, param, '&')) {
+    const auto eq = param.find('=');
+    auto key = ODataUrlCodec::decodeQueryValue(eq == std::string::npos ? param : param.substr(0, eq));
+    if (key == "$top" || key == "top" || key == "$skip" || key == "skip") {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool ODataReadBindData::HasExplicitTopOrSkip() const {
+  if (UrlHasTopOrSkip()) {
+    return true;
+  }
+  if (predicate_pushdown_helper) {
+    if (!predicate_pushdown_helper->TopClause().empty() ||
+        !predicate_pushdown_helper->SkipClause().empty()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool ODataReadBindData::CanPushAllTableFilters(
+    const std::vector<duckdb::column_t> &scan_col_ids,
+    duckdb::optional_ptr<duckdb::TableFilterSet> filters) const {
+  if (!filters || duckdb_compat::FilterCount(*filters) == 0) {
+    return true;
+  }
+  if (service_root_mode_ || !odata_client) {
+    return false;
+  }
+  auto &self = const_cast<ODataReadBindData &>(*this);
+  self.EnsureBaseSchemaResolved();
+  ODataPredicatePushdownHelper checker(self.base_result_names, self.base_result_types);
+  checker.SetODataVersion(odata_client->GetODataVersion());
+  checker.SetColumnNameResolver([&](duckdb::column_t filter_idx) -> std::string {
+    size_t schema_idx = filter_idx;
+    if (filter_idx < scan_col_ids.size()) {
+      schema_idx = scan_col_ids[filter_idx];
+    }
+    if (schema_idx < self.base_result_names.size()) {
+      return self.base_result_names[schema_idx];
+    }
+    return {};
+  });
+  return checker.CanPushAllFilters(filters);
+}
+
 void ODataReadBindData::UpdateUrlFromPredicatePushdown() {
   if (service_root_mode_) {
     ERPL_TRACE_DEBUG(
         "ODATA_READ_BIND",
         "Service-root mode: skipping URL update from predicate pushdown");
     return;
+  }
+  // Apply SQL LIMIT -> $top set by the OptimizerExtension ONLY when every filter
+  // translated cleanly to SAP $filter and no explicit top/skip was supplied.
+  if (pushed_limit_.has_value() && *pushed_limit_ > 0 && !HasExplicitTopOrSkip()) {
+    auto helper = PredicatePushdownHelper();
+    if (!helper->HasUntranslatedFilter()) {
+      helper->ConsumeLimit(*pushed_limit_);
+      ERPL_TRACE_DEBUG("ODATA_READ_BIND",
+                       duckdb::StringUtil::Format("Applied optimizer LIMIT -> $top=%llu",
+                                                  (unsigned long long)*pushed_limit_));
+    }
   }
     ERPL_TRACE_DEBUG("ODATA_READ_BIND", "Updating URL from predicate pushdown");
     ERPL_TRACE_DEBUG("ODATA_READ_BIND", "Original URL: " + odata_client->Url());
@@ -232,6 +331,7 @@ void ODataReadBindData::UpdateUrlFromPredicatePushdown() {
         }
         emitted_row_index_ = 0;
         first_page_cached_ = false;
+        ClearActivePageStream();
         // The stored probe page belongs to the OLD url. Keeping it here is how a scan ends
         // up adopting a page that does not match the request it is about to make.
         first_page_response_.reset();
@@ -278,16 +378,17 @@ void ODataReadBindData::BindPredicateColumnResolver() {
     return;
   }
 
-  // DuckDB passes the OUTPUT position (index within the projected column list
-  // from InitGlobal). Translate that through activated_to_original_mapping to
-  // the full-schema index before looking up the column name, because the
-  // activated column order may differ from the schema order (e.g.
-  // column_ids=[8,0] puts Country at output pos 0).
+  // DuckDB passes the filter/column index within the scanned column list (which
+  // includes filter-only columns when filter_prune=true). Map through scan_column_ids_
+  // first, falling back to activated_to_original_mapping for direct unit-test callers
+  // that only populate active_column_ids.
   predicate_pushdown_helper->SetColumnNameResolver(
-      [this](duckdb::column_t output_index) -> std::string {
-        size_t schema_index = output_index;
-        if (output_index < this->activated_to_original_mapping.size()) {
-          schema_index = this->activated_to_original_mapping[output_index];
+      [this](duckdb::column_t filter_index) -> std::string {
+        size_t schema_index = filter_index;
+        if (filter_index < this->scan_column_ids_.size()) {
+          schema_index = this->scan_column_ids_[filter_index];
+        } else if (filter_index < this->activated_to_original_mapping.size()) {
+          schema_index = this->activated_to_original_mapping[filter_index];
         }
 
         this->EnsureBaseSchemaResolved();
@@ -297,9 +398,9 @@ void ODataReadBindData::BindPredicateColumnResolver() {
         ERPL_TRACE_ERROR(
             "ODATA_READ_BIND",
             duckdb::StringUtil::Format(
-                "Schema column index %d (from output index %d) is out of "
+                "Schema column index %d (from filter index %d) is out of "
                 "bounds for result names",
-                (int)schema_index, (int)output_index));
+                (int)schema_index, (int)filter_index));
         return std::string();
       });
 }

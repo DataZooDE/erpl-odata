@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <string_view>
 
 namespace erpl_odata
@@ -44,12 +45,26 @@ namespace {
     constexpr unsigned char Y_WITH_DIAERESIS = 0xBE;
 
     // Windows-1252 special character table (0x80-0x9F)
-    constexpr std::array<wchar_t, 32> WINDOWS_1252_TABLE = {{
+    constexpr std::array<char32_t, 32> WINDOWS_1252_TABLE = {{
         0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
         0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
         0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
         0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178
     }};
+
+    // Encode a BMP Unicode code point (U+0000..U+FFFF) directly to UTF-8 without std::wstring.
+    void AppendUtf8CodePoint(std::string &out, char32_t cp) {
+        if (cp <= 0x7F) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp <= 0x7FF) {
+            out.push_back(static_cast<char>(0xC0 | ((cp >> 6) & 0x1F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xE0 | ((cp >> 12) & 0x0F)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+    }
 }
 
 CharsetConverter::CharsetConverter(const std::string& content_type)
@@ -70,14 +85,12 @@ CharsetConverter::CharsetConverter(const std::string& content_type)
             break;
         case CharsetType::UTF8:
             charset = "utf-8";
-            utf8Converter.emplace();
             break;
         case CharsetType::BINARY:
             charset = "binary";
             break;
         default:
             charset = "utf-8";
-            utf8Converter.emplace();
             break;
     }
 
@@ -121,122 +134,44 @@ std::string CharsetConverter::convert(const std::string& input) const {
         return {};
     }
 
-    // Check if this is a binary content type that shouldn't be converted
-    if (charsetType == CharsetType::BINARY) {
-        ERPL_TRACE_DEBUG("CHARSET_CONVERTER", "Binary content type detected, returning input as-is");
+    // UTF-8 and binary payloads pass through directly without wstring widening.
+    if (!needsConversion()) {
         return input;
     }
 
-    try {
-        std::wstring wide_string = from_bytes(input);
-
-        if (utf8Converter) {
-            ERPL_TRACE_DEBUG("CHARSET_CONVERTER", "Using UTF-8 converter for output");
-            return utf8Converter->to_bytes(wide_string);
-        } else {
-            ERPL_TRACE_DEBUG("CHARSET_CONVERTER", "Using default UTF-8 converter for output");
-            return std::wstring_convert<std::codecvt_utf8<wchar_t>>().to_bytes(wide_string);
-        }
-    } catch (const std::exception& e) {
-        ERPL_TRACE_ERROR("CHARSET_CONVERTER", "Conversion failed: " + std::string(e.what()));
-        // For binary or problematic content, return the original input
-        ERPL_TRACE_DEBUG("CHARSET_CONVERTER", "Falling back to returning original input");
-        return input;
-    }
+    return convertSingleByteToUtf8(input);
 }
 
-std::wstring CharsetConverter::from_bytes(const std::string& input) const {
-    ERPL_TRACE_DEBUG("CHARSET_CONVERTER", duckdb::StringUtil::Format("Converting from bytes using charset: %s", charset));
-
-    switch (charsetType) {
-        case CharsetType::ISO8859_1:
-            ERPL_TRACE_DEBUG("CHARSET_CONVERTER", "Using ISO-8859-1 conversion");
-            return from_bytes_iso8859_1(input);
-        case CharsetType::ISO8859_15:
-            ERPL_TRACE_DEBUG("CHARSET_CONVERTER", "Using ISO-8859-15 conversion");
-            return from_bytes_iso8859_15(input);
-        case CharsetType::WINDOWS_1252:
-            ERPL_TRACE_DEBUG("CHARSET_CONVERTER", "Using windows-1252 conversion");
-            return from_bytes_windows_1252(input);
-        default:
-            ERPL_TRACE_DEBUG("CHARSET_CONVERTER", "Using default UTF-8 conversion");
-            return std::wstring_convert<std::codecvt_utf8<wchar_t>>().from_bytes(input);
-    }
-}
-
-std::wstring CharsetConverter::from_bytes_iso8859_1(const std::string& input) const {
-    ERPL_TRACE_DEBUG("CHARSET_CONVERTER", "Converting ISO-8859-1 bytes to wide string");
-
-    std::wstring wide_string;
-    wide_string.reserve(input.length()); // Pre-allocate for efficiency
-
-    // Use range-based for loop for better readability
-    for (const unsigned char c : input) {
-        wide_string += static_cast<wchar_t>(c);
-    }
-
-    ERPL_TRACE_DEBUG("CHARSET_CONVERTER", "ISO-8859-1 conversion completed: " + std::to_string(input.length()) + " -> " + std::to_string(wide_string.length()));
-    return wide_string;
-}
-
-std::wstring CharsetConverter::from_bytes_iso8859_15(const std::string& input) const {
-    ERPL_TRACE_DEBUG("CHARSET_CONVERTER", "Converting ISO-8859-15 bytes to wide string");
-
-    std::wstring wide_string;
-    wide_string.reserve(input.length()); // Pre-allocate for efficiency
+std::string CharsetConverter::convertSingleByteToUtf8(const std::string& input) const {
+    std::string out;
+    out.reserve(input.size());
 
     for (const unsigned char c : input) {
-        switch (c) {
-            case EURO_SIGN: // euro sign
-                wide_string += 0x20AC;
-                break;
-            case BROKEN_BAR: // broken bar
-                wide_string += 0x0160;
-                break;
-            case DIAERESIS: // diaeresis
-                wide_string += 0x0161;
-                break;
-            case ACUTE_ACCENT: // acute accent
-                wide_string += 0x017D;
-                break;
-            case CEDILLA: // cedilla
-                wide_string += 0x017E;
-                break;
-            case OE_LIGATURE_1: // oe ligature
-                wide_string += 0x0152;
-                break;
-            case OE_LIGATURE_2: // oe ligature
-                wide_string += 0x0153;
-                break;
-            case Y_WITH_DIAERESIS: // y with diaeresis
-                wide_string += 0x0178;
-                break;
-            default:
-                wide_string += static_cast<wchar_t>(c);
-                break;
+        if (c < 0x80) {
+            out.push_back(static_cast<char>(c));
+            continue;
         }
+        char32_t cp = c;
+        if (charsetType == CharsetType::ISO8859_15) {
+            switch (c) {
+                case EURO_SIGN: cp = 0x20AC; break;
+                case BROKEN_BAR: cp = 0x0160; break;
+                case DIAERESIS: cp = 0x0161; break;
+                case ACUTE_ACCENT: cp = 0x017D; break;
+                case CEDILLA: cp = 0x017E; break;
+                case OE_LIGATURE_1: cp = 0x0152; break;
+                case OE_LIGATURE_2: cp = 0x0153; break;
+                case Y_WITH_DIAERESIS: cp = 0x0178; break;
+                default: break;
+            }
+        } else if (charsetType == CharsetType::WINDOWS_1252 && c <= 0x9F) {
+            cp = WINDOWS_1252_TABLE[c - 0x80];
+        }
+        AppendUtf8CodePoint(out, cp);
     }
 
-    ERPL_TRACE_DEBUG("CHARSET_CONVERTER", "ISO-8859-15 conversion completed: " + std::to_string(input.length()) + " -> " + std::to_string(wide_string.length()));
-    return wide_string;
-}
-
-std::wstring CharsetConverter::from_bytes_windows_1252(const std::string& input) const {
-    ERPL_TRACE_DEBUG("CHARSET_CONVERTER", "Converting windows-1252 bytes to wide string");
-
-    std::wstring wide_string;
-    wide_string.reserve(input.length()); // Pre-allocate for efficiency
-
-    for (const unsigned char c : input) {
-        if (c >= 0x80 && c <= 0x9F) {
-            wide_string += WINDOWS_1252_TABLE[c - 0x80];
-        } else {
-            wide_string += static_cast<wchar_t>(c);
-        }
-    }
-
-    ERPL_TRACE_DEBUG("CHARSET_CONVERTER", "Windows-1252 conversion completed: " + std::to_string(input.length()) + " -> " + std::to_string(wide_string.length()));
-    return wide_string;
+    ERPL_TRACE_DEBUG("CHARSET_CONVERTER", "Single-byte conversion completed: " + std::to_string(input.length()) + " -> " + std::to_string(out.length()));
+    return out;
 }
 
 } // namespace erpl_odata

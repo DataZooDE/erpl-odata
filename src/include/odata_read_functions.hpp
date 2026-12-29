@@ -79,6 +79,17 @@ public:
 
     // Service-root mode (list resources from service document)
     void EnableServiceRootMode() { service_root_mode_ = true; }
+    bool IsServiceRootMode() const { return service_root_mode_; }
+
+    // Safe SQL LIMIT -> $top hint set by the OptimizerExtension (never set when residual
+    // filters, OFFSET, DISTINCT, GROUP BY, or ORDER BY exist).
+    void SetPushedLimit(duckdb::idx_t limit) { pushed_limit_ = limit; }
+    std::optional<duckdb::idx_t> GetPushedLimit() const { return pushed_limit_; }
+    bool HasExplicitTopOrSkip() const;
+    bool CanPushAllTableFilters(const std::vector<duckdb::column_t> &scan_col_ids,
+                                duckdb::optional_ptr<duckdb::TableFilterSet> filters) const;
+    //! Returns true when the URL has an explicit $top or $skip query parameter.
+    bool UrlHasTopOrSkip() const;
 
     // Core DuckDB interface methods
     std::vector<std::string> GetResultNames(bool all_columns = false);
@@ -93,6 +104,9 @@ public:
 
     // DuckDB lifecycle methods
     void ActivateColumns(const std::vector<duckdb::column_t> &column_ids);
+    void ActivateColumns(const std::vector<duckdb::column_t> &column_ids,
+                         const std::vector<duckdb::idx_t> &projection_ids,
+                         bool remove_filter_columns);
     void AddFilters(const duckdb::optional_ptr<duckdb::TableFilterSet> &filters);
     // NOTE (GitHub #90): SQL `LIMIT`/`OFFSET` are NOT translated into `$top`/`$skip`.
     // DuckDB never hands a table function its bound result modifiers, so this
@@ -198,8 +212,21 @@ private:
     std::string metadata_error_;
 
     // Projection, settled in ActivateColumns during global-state init.
+    // scan_column_ids_ holds ALL columns DuckDB scanned (including filter-only columns
+    // when filter_prune = true), so TableFilterSet indices map cleanly against it.
+    // active_column_ids / activated_to_original_mapping hold ONLY the output columns
+    // (excluding filter-only columns when filter_prune = true), driving $select and output.
+    std::vector<duckdb::column_t> scan_column_ids_;
     std::vector<duckdb::column_t> active_column_ids;
     std::vector<duckdb::column_t> activated_to_original_mapping;
+    // Cached output column names/types/flags aligned with output chunk slots for direct
+    // JSON -> DataChunk vector streaming.
+    std::vector<std::string> stream_col_names_;
+    std::vector<duckdb::LogicalType> stream_col_types_;
+    std::vector<bool> stream_col_is_expanded_;
+    std::vector<size_t> stream_col_expand_index_;
+    bool stream_meta_ready_ = false;
+    bool stream_has_expanded_cols_ = false;
 
     // One entry per OUTPUT column, in output order, marking the slots DuckDB asked to be
     // filled with row ids rather than data. Row ids are dropped from the data projection
@@ -216,6 +243,7 @@ private:
     std::map<std::string, std::string> input_parameters;
     std::string expand_clause;
     bool has_expanded_data = false;
+    std::optional<duckdb::idx_t> pushed_limit_;
     
     // Mutable scan state. On the instance held as bind data these only ever
     // carry what bind itself produced (a pre-fetched first page, if any); the
@@ -241,6 +269,16 @@ private:
     size_t emitted_row_index_ = 0;
     bool service_root_mode_ = false;
     bool conversion_failures_reported_ = false;
+
+    // Direct JSON -> DataChunk streaming state for the currently active page.
+    // Avoids materializing 44-column std::vector<std::vector<duckdb::Value>> matrices.
+    std::shared_ptr<ODataEntitySetResponse> active_page_response_;
+    std::shared_ptr<ODataEntitySetJsonContent> active_page_json_;
+    yyjson_arr_iter active_page_iter_{};
+    size_t active_page_row_cursor_ = 0;
+    size_t active_page_row_count_ = 0;
+    bool active_page_has_next_ = false;
+    bool active_page_streaming_ = false;
 
     // Helper methods
     void InitializeComponents(bool service_root_mode = false);
@@ -290,11 +328,18 @@ private:
     bool IsExpandedColumn(duckdb::idx_t original_column_index, const SchemaInfo& schema_info) const;
     duckdb::Value GetExpandedColumnValue(duckdb::idx_t original_column_index, const SchemaInfo& schema_info);
     duckdb::Value GetRegularColumnValue(duckdb::idx_t original_column_index, const std::vector<duckdb::Value> &row, const SchemaInfo& schema_info);
-    void UpdateProgressTracking(idx_t rows_emitted);
+    bool TryAdoptPageForStreaming(std::shared_ptr<ODataEntitySetResponse> response);
+    void PrepareStreamColumnMetadata(const SchemaInfo &schema_info);
+    idx_t EmitStreamingRowsToOutput(duckdb::DataChunk &output, const SchemaInfo &schema_info);
+    void ClearActivePageStream();
 
+    void UpdateProgressTracking(idx_t rows_emitted);
+public:
+    static bool LooksLikeServiceRootUrl(const std::string &url);
+    static bool IsDatasphereUrl(const std::string& entity_set_url);
+    static std::string ExtractEntitySetNameFromUrl(const std::string& entity_set_url);
 private:
     // FromEntitySetRoot refactoring helper methods
-    static bool IsDatasphereUrl(const std::string& entity_set_url);
     static bool IsODataV2Url(const std::string& entity_set_url);
     static bool ShouldUseDirectHttp(const std::string& entity_set_url);
     static void ParseODataV4Response(duckdb_yyjson::yyjson_val* root, 
@@ -304,9 +349,6 @@ private:
                                    std::shared_ptr<ODataEntitySetClient> odata_client,
                                    std::vector<std::string>& extracted_column_names);
     static std::vector<std::string> GetNavigationPropertyNames(std::shared_ptr<ODataEntitySetClient> odata_client);
-    static std::string ExtractEntitySetNameFromUrl(const std::string& entity_set_url);
-public:
-    static bool LooksLikeServiceRootUrl(const std::string &url);
 };
 
 // ============================================================================

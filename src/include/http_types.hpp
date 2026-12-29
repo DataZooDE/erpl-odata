@@ -270,6 +270,14 @@ public:
     int Code() const;
     std::string ContentType() const;
     std::string Content() const;
+    const std::string &RawBytes() const { return content; }
+    //! Converts content to UTF-8 in place when a non-UTF-8 single-byte charset is declared,
+    //! and moves the resulting string out without copying.
+    std::string TakeUtf8Content();
+    void ReleaseContent() {
+        std::string empty;
+        content.swap(empty);
+    }
 
 public:
     HttpMethod method;

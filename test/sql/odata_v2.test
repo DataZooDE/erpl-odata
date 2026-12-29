@@ -24,11 +24,13 @@ SELECT 1 FROM odata_read('https://services.odata.org/V2/Northwind/Northwind.svc/
 ----
 1
 
-# Test v2 endpoint without explicit version path (default $count disabled)
+# Test v2/v3 endpoint without explicit version path (Northwind Customers: $count = 91,
+# 20 rows per page via $skiptoken='ERNSH', ...; previously masked as 20 because
+# ProbeUrl negotiated OData V3 minimalmetadata whose "odata.nextLink" was ignored).
 query I
 SELECT COUNT(*) FROM odata_read('https://services.odata.org/northwind/northwind.svc/Customers');
 ----
-20
+91
 
 # Test expand on V2 entity set
 query I

@@ -63,6 +63,11 @@ public:
     std::string TopClause() const;
     std::string SkipClause() const;
     std::string ExpandClause() const;
+    bool HasUntranslatedFilter() const { return has_untranslated_filter; }
+    // True when every filter in `filters` translates cleanly into a server-side $filter
+    // predicate (no skipped optional/advisory/bloom/dynamic/untranslatable filters and
+    // no exceptions). Used by the LIMIT -> $top optimizer before pushing $top.
+    bool CanPushAllFilters(duckdb::optional_ptr<duckdb::TableFilterSet> filters) const;
     
     // Apply all clauses to a URL
     HttpUrl ApplyFiltersToUrl(const HttpUrl &base_url);
@@ -108,6 +113,9 @@ private:
     
     // Filter translation methods
     std::string TranslateFilter(const duckdb::TableFilter &filter, const std::string &column_name) const;
+    // Strict variant for optimizer safety: sets `complete = false` if ANY filter node or
+    // conjunct (at any nesting depth) is skipped, advisory, optional, or untranslatable.
+    std::string TranslateFilterStrict(const duckdb::TableFilter &filter, const std::string &column_name, bool &complete) const;
     std::string TranslateConstantComparison(const duckdb::Value &constant, duckdb::ExpressionType comparison_type, const std::string &column_name) const;
     std::string TranslateInFilter(const duckdb_compat::InFilter &filter, const std::string &column_name) const;
     std::string TranslateConjunction(const duckdb_compat::ConjunctionAndFilter &filter, const std::string &column_name) const;
