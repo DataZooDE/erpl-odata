@@ -45,8 +45,7 @@ TEST_CASE("OData catalog reports metadata failures instead of hiding tables", "[
 
     auto load_result = con.Query("LOAD erpl_odata;");
     if (load_result->HasError()) {
-        std::cout << "Note: Extension not loaded, skipping catalog integration test" << std::endl;
-        return;
+        FAIL("LOAD erpl_odata failed: " << load_result->GetError());
     }
 
     // Port 1 is never served, so the $metadata request fails fast with a connection error

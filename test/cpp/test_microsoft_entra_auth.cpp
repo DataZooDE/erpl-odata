@@ -116,8 +116,7 @@ TEST_CASE("Test Microsoft Entra Secret Creation in DuckDB", "[microsoft_entra][i
     // Load the extension
     auto result = con.Query("LOAD erpl_odata;");
     if (result->HasError()) {
-        std::cout << "Note: Extension not loaded, skipping integration test" << std::endl;
-        return;
+        FAIL("LOAD erpl_odata failed: " << result->GetError());
     }
 
     // Create a secret
@@ -161,8 +160,7 @@ TEST_CASE("Test Microsoft Entra Config Provider", "[microsoft_entra][integration
     // Load the extension
     auto result = con.Query("LOAD erpl_odata;");
     if (result->HasError()) {
-        std::cout << "Note: Extension not loaded, skipping integration test" << std::endl;
-        return;
+        FAIL("LOAD erpl_odata failed: " << result->GetError());
     }
 
     // Create a config secret with pre-acquired token
@@ -206,8 +204,7 @@ TEST_CASE("Test Microsoft Entra Scope Configuration", "[microsoft_entra][basic]"
 
     auto result = con.Query("LOAD erpl_odata;");
     if (result->HasError()) {
-        std::cout << "Note: Extension not loaded, skipping scope test" << std::endl;
-        return;
+        FAIL("LOAD erpl_odata failed: " << result->GetError());
     }
 
     // Test with Graph API scope
@@ -267,8 +264,7 @@ TEST_CASE("Test HasValidCachedToken with KeyValueSecret", "[microsoft_entra][int
 
     auto result = con.Query("LOAD erpl_odata;");
     if (result->HasError()) {
-        std::cout << "Note: Extension not loaded, skipping cached token test" << std::endl;
-        return;
+        FAIL("LOAD erpl_odata failed: " << result->GetError());
     }
 
     // Create a config secret with a token that has no expiration
@@ -302,8 +298,7 @@ TEST_CASE("Test Token Manager with Empty Token", "[microsoft_entra][integration]
 
     auto result = con.Query("LOAD erpl_odata;");
     if (result->HasError()) {
-        std::cout << "Note: Extension not loaded, skipping empty token test" << std::endl;
-        return;
+        FAIL("LOAD erpl_odata failed: " << result->GetError());
     }
 
     // Create a config secret without an access_token
@@ -338,8 +333,7 @@ TEST_CASE("Test GetMicrosoftEntraKeyValueSecret retrieval", "[microsoft_entra][i
 
     auto result = con.Query("LOAD erpl_odata;");
     if (result->HasError()) {
-        std::cout << "Note: Extension not loaded, skipping secret retrieval test" << std::endl;
-        return;
+        FAIL("LOAD erpl_odata failed: " << result->GetError());
     }
 
     // Create a secret
@@ -381,8 +375,7 @@ TEST_CASE("Test Microsoft Entra Secret Replacement", "[microsoft_entra][integrat
 
     auto result = con.Query("LOAD erpl_odata;");
     if (result->HasError()) {
-        std::cout << "Note: Extension not loaded, skipping replacement test" << std::endl;
-        return;
+        FAIL("LOAD erpl_odata failed: " << result->GetError());
     }
 
     // Create initial secret
@@ -435,8 +428,7 @@ TEST_CASE("Test Multiple Tenants with Different Secrets", "[microsoft_entra][int
 
     auto result = con.Query("LOAD erpl_odata;");
     if (result->HasError()) {
-        std::cout << "Note: Extension not loaded, skipping multi-tenant test" << std::endl;
-        return;
+        FAIL("LOAD erpl_odata failed: " << result->GetError());
     }
 
     // Create secrets for different tenants (common in multi-tenant enterprise scenarios)
