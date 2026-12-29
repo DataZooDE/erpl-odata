@@ -932,3 +932,127 @@ TEST_CASE("Q2: Edm.Int64 non-fast-path decoder preserves values outside INT32 ra
     REQUIRE(duckdb_compat::ResultValue(*res, 0, 0).GetValue<int64_t>() == 5000000000LL);
     REQUIRE(duckdb_compat::ResultValue(*res, 0, 1).GetValue<int64_t>() == -5000000000LL);
 }
+
+// ---------------------------------------------------------------------------
+// 12. Multi-page server-side paging regression tests (V2/V3/V4 + empty last page + Atom)
+// ---------------------------------------------------------------------------
+
+TEST_CASE("Q2: multi-page JSON paging follows __next, odata.nextLink (V3 relative), and @odata.nextLink with empty last page", "[q2_odata]") {
+    struct PagingMode {
+        const char *name;
+        const char *prefix;
+        bool use_metadata;
+        bool v3_minimal;
+        bool is_v2;
+    };
+    const std::vector<PagingMode> modes = {
+        {"V2 verbose JSON with $metadata", "/pg_v2", true, false, true},
+        {"V3 minimalmetadata JSON (odata.nextLink, no $metadata)", "/pg_v3", false, true, false},
+        {"V4 JSON with $metadata", "/pg_v4", true, false, false},
+    };
+
+    for (const auto &m : modes) {
+        INFO(m.name);
+        ODataTestServer server;
+        const std::string pfx = m.prefix;
+        const std::string base = server.Url(pfx + "/Items");
+        const std::string context = server.Url(pfx + "/$metadata") + "#Items";
+        if (m.use_metadata) {
+            server.ServeMetadata(pfx + "/$metadata", m.is_v2 ? V2_METADATA : V4_METADATA);
+        } else {
+            server.OnPath(pfx + "/$metadata", CannedResponse::Json("not found", 404));
+        }
+
+        auto make_v3_page = [&](const std::vector<std::string> &rows, const std::string &next_link) {
+            std::string body = R"({"odata.metadata":")" + context + R"(","value":[)";
+            for (size_t i = 0; i < rows.size(); ++i) {
+                if (i > 0) body += ",";
+                body += rows[i];
+            }
+            body += "]";
+            if (!next_link.empty()) {
+                body += R"(,"odata.nextLink":")" + next_link + R"(")";
+            }
+            body += "}";
+            return CannedResponse::Json(body, 200);
+        };
+
+        const std::vector<std::string> p1 = {R"({"Id":1,"Name":"A"})", R"({"Id":2,"Name":"B"})"};
+        const std::vector<std::string> p2 = {R"({"Id":3,"Name":"C"})", R"({"Id":4,"Name":"D"})"};
+        const std::vector<std::string> p3 = {}; // empty last page
+
+        const std::string next1 = m.v3_minimal
+            ? (".." + pfx + "/Items?$skiptoken='B'")
+            : (base + "?$format=json&$skiptoken='B'");
+        const std::string next2 = m.v3_minimal
+            ? (".." + pfx + "/Items?$skiptoken='D'")
+            : (base + "?$format=json&$skiptoken='D'");
+
+        auto respond = [&](const std::vector<std::string> &rows, const std::string &next) {
+            if (m.v3_minimal) {
+                auto r = make_v3_page(rows, next);
+                r.content_type = "application/json;odata=minimalmetadata;streaming=true;charset=utf-8";
+                r.headers["DataServiceVersion"] = "3.0;";
+                return r;
+            }
+            if (m.is_v2) {
+                return CannedResponse::Json(MakeV2Page(rows, next));
+            }
+            return CannedResponse::Json(MakeV4Page(context, rows, next));
+        };
+
+        server.OnMatch([pfx](const RecordedRequest &r) {
+            return r.path == pfx + "/Items" && r.DecodedQueryParam("$skiptoken") == "'D'";
+        }, respond(p3, ""));
+        server.OnMatch([pfx](const RecordedRequest &r) {
+            return r.path == pfx + "/Items" && r.DecodedQueryParam("$skiptoken") == "'B'";
+        }, respond(p2, next2));
+        server.OnPath(pfx + "/Items", respond(p1, next1));
+
+        TestDatabase db;
+        auto &con = db.Con();
+        REQUIRE_FALSE(con.Query(ErplOdataLoadSql())->HasError());
+
+        auto res = con.Query("SELECT COUNT(*), MIN(Id), MAX(Id) FROM odata_read('" + base + "')");
+        INFO((res->HasError() ? res->GetError() : std::string()));
+        REQUIRE_FALSE(res->HasError());
+        REQUIRE(duckdb_compat::ResultValue(*res, 0, 0).GetValue<int64_t>() == 4);
+        REQUIRE(duckdb_compat::ResultValue(*res, 1, 0).GetValue<int32_t>() == 1);
+        REQUIRE(duckdb_compat::ResultValue(*res, 2, 0).GetValue<int32_t>() == 4);
+    }
+}
+
+TEST_CASE("Q2: Atom XML OData response fails loudly instead of silently returning page 1", "[q2_odata]") {
+    ODataTestServer server;
+    server.ServeMetadata("/atom/$metadata", V2_METADATA);
+    server.OnPath("/atom/Items", CannedResponse{
+        200,
+        "application/atom+xml;type=feed;charset=utf-8",
+        R"(<?xml version="1.0" encoding="utf-8"?><feed xmlns="http://www.w3.org/2005/Atom"><entry><id>1</id></entry><link rel="next" href="Items?$skiptoken=1"/></feed>)",
+        {}
+    });
+
+    TestDatabase db;
+    auto &con = db.Con();
+    REQUIRE_FALSE(con.Query(ErplOdataLoadSql())->HasError());
+
+    auto res = con.Query("SELECT * FROM odata_read('" + server.Url("/atom/Items") + "')");
+    REQUIRE(res->HasError());
+    REQUIRE(res->GetError().find("Unsupported OData content type") != std::string::npos);
+}
+
+TEST_CASE("Q2: ODataServiceClient caches fallback $metadata URL after HTTP 415 on V2 service root", "[q2_odata]") {
+    ODataTestServer server;
+    server.OnPath("/v2root/", CannedResponse::Json(R"({"error":"Unsupported media type"})", 415));
+    server.ServeMetadata("/v2root/$metadata", V2_METADATA);
+
+    erpl_odata::HttpParams params;
+    params.url_encode = false;
+    auto http = std::make_shared<erpl_odata::HttpSender>(params);
+    erpl_web::ODataServiceClient svc(http, erpl_odata::HttpUrl(server.Url("/v2root/")));
+
+    auto edmx = svc.GetMetadata();
+    REQUIRE(edmx.GetVersion() == ODataVersion::V2);
+    REQUIRE(svc.GetMetadataContextUrl() == server.Url("/v2root/$metadata"));
+    REQUIRE(server.RequestsFor("/v2root/").size() == 1);
+}

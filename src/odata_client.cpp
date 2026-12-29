@@ -273,7 +273,18 @@ std::shared_ptr<ODataEntitySetResponse> ODataEntitySetClient::Get(bool get_next)
         }
 
         const auto previous_url = url.ToString();
-        auto resolved_next_url = HttpUrl::MergeWithBaseUrlIfRelative(url, next_url.value());
+        // Resolve dot-relative next links ("./", "../") against the containing directory
+        // per RFC 3986 §5.2.3 so e.g. OData V3 Northwind's
+        // "../northwind.svc/Customers?$skiptoken='ERNSH'" resolves cleanly instead of
+        // duplicating the service segment.
+        HttpUrl next_base = url;
+        const auto &nv = next_url.value();
+        const bool is_dot_rel = (nv.rfind("./", 0) == 0 || nv.rfind("../", 0) == 0);
+        const auto cur_path = url.Path();
+        if (is_dot_rel && !cur_path.empty() && cur_path.back() != '/') {
+            next_base = url.PopPath();
+        }
+        auto resolved_next_url = HttpUrl::MergeWithBaseUrlIfRelative(next_base, nv);
         if (resolved_next_url.ToString() == previous_url) {
             throw std::runtime_error(
                 "OData service returned a next link identical to the request that produced it, which would page "
@@ -762,6 +773,9 @@ Edmx ODataServiceClient::GetMetadata()
     // Check cache first
     auto cached_edmx = EdmCache::GetInstance().Get(metadata_url);
     if (cached_edmx) {
+        if (metadata_context_url.empty()) {
+            metadata_context_url = metadata_url;
+        }
         return *cached_edmx;
     }
 
@@ -776,6 +790,9 @@ Edmx ODataServiceClient::GetMetadata()
         ERPL_TRACE_INFO("ODATA_CLIENT", "Detected OData version from metadata: " + std::string(odata_version == ODataVersion::V2 ? "V2" : "V4"));
     }
 
+    if (metadata_context_url.empty()) {
+        metadata_context_url = metadata_url;
+    }
     EdmCache::GetInstance().Set(metadata_url, edmx);
     return edmx;
 }

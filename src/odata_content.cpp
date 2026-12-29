@@ -1558,6 +1558,14 @@ std::optional<std::string> ODataJsonContentMixin::GetNextUrl(yyjson_val* root) {
     if (next_link && yyjson_is_str(next_link)) {
         return yyjson_get_str(next_link);
     }
+
+    // OData V3 JSON minimalmetadata omits the '@' prefix ("odata.nextLink"). Without this,
+    // any V3 response (e.g. unversioned Northwind Customers returning 20/91 rows) silently
+    // stops after page 1.
+    auto next_link_v3 = yyjson_obj_get(root, "odata.nextLink");
+    if (next_link_v3 && yyjson_is_str(next_link_v3)) {
+        return yyjson_get_str(next_link_v3);
+    }
     
     // Check for OData v2 __next link at root level (non-standard placement)
     auto next_link_v2 = yyjson_obj_get(root, "__next");

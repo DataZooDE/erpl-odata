@@ -3,13 +3,13 @@ find_package(tinyxml2 CONFIG REQUIRED)
 
 include_directories(./include
                     ../../src/include
-                    ../../duckdb/third_party/catch/
-                    ../../duckdb/third_party/httplib/
-                    ../../duckdb/test/include
-                    ../../duckdb/extension/json/include
-                    ../../duckdb/extension/json/yyjson/include
-                    ../../duckdb/extension/core_functions/include
-                    ../../duckdb/extension/parquet/include
+                    ${CMAKE_SOURCE_DIR}/third_party/catch/
+                    ${CMAKE_SOURCE_DIR}/third_party/httplib/
+                    ${CMAKE_SOURCE_DIR}/test/include
+                    ${CMAKE_SOURCE_DIR}/extension/json/include
+                    ${CMAKE_SOURCE_DIR}/extension/json/yyjson/include
+                    ${CMAKE_SOURCE_DIR}/extension/core_functions/include
+                    ${CMAKE_SOURCE_DIR}/extension/parquet/include
                     ${OPENSSL_INCLUDE_DIR})
 
 # On DuckDB v1.5, LoadExtension/LoadAllExtensions are stubs in libduckdb_static.a

@@ -801,7 +801,7 @@ auto RequiredParts(const duckdb::TableFilter &filter, int)
         return required;
     }
     bool hint = false;
-    for (const auto &child : expression.template Cast<duckdb::BoundConjunctionExpression>().GetChildren()) {
+    for (const auto &child : duckdb_compat::Children(expression.template Cast<duckdb::BoundConjunctionExpression>())) {
         if (EXPRESSION_FILTER::IsOptionalExpression(*child)) {
             hint = true;
         } else {
@@ -844,7 +844,7 @@ auto TryUnwrapOptionalInExpression(const duckdb::TableFilter &filter, int)
     if (cur->GetExpressionClass() == duckdb::ExpressionClass::BOUND_OPERATOR &&
         cur->GetExpressionType() == duckdb::ExpressionType::COMPARE_IN) {
         const auto &op = cur->template Cast<duckdb::BoundOperatorExpression>();
-        const auto &children = op.GetChildren();
+        const auto &children = duckdb_compat::Children(op);
         if (children.size() > 1 && EXPRESSION_FILTER::IsSimpleFilterColumnRef(*children[0])) {
             bool all_const = true;
             for (size_t i = 1; i < children.size(); ++i) {
